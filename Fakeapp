@@ -1,0 +1,1424 @@
+import { useState, useEffect, useRef } from "react";
+
+// ─── PLANS CONFIG ─────────────────────────────────────────────────────────────
+const PLANS = [
+  { id:"pl1", name:"Starter",  icon:"🌱", invest:400,   daily:20,  days:30, total:600,   color:"#10b981" },
+  { id:"pl2", name:"Basic",    icon:"⭐", invest:800,   daily:40,  days:30, total:1200,  color:"#3b82f6" },
+  { id:"pl3", name:"Silver",   icon:"🥈", invest:1600,  daily:80,  days:30, total:2400,  color:"#6366f1" },
+  { id:"pl4", name:"Gold",     icon:"🥇", invest:3200,  daily:160, days:30, total:4800,  color:"#f59e0b" },
+  { id:"pl5", name:"Diamond",  icon:"💎", invest:6400,  daily:320, days:30, total:9600,  color:"#8b5cf6" },
+  { id:"pl6", name:"Platinum", icon:"🚀", invest:12800, daily:640, days:30, total:19200, color:"#ef4444" },
+];
+
+// ─── MOCK DB ──────────────────────────────────────────────────────────────────
+let _nid = 200;
+const uid    = () => `id_${++_nid}_${Date.now()}`;
+const nowIso = () => new Date().toISOString();
+const today  = () => new Date().toISOString().slice(0,10);
+const fmt    = (n) => "Rs " + Number(n||0).toLocaleString("en-PK");
+const fmtT   = (iso) => new Date(iso).toLocaleTimeString("en-PK",{hour:"2-digit",minute:"2-digit"});
+const fmtD   = (iso) => new Date(iso).toLocaleDateString("en-PK",{day:"numeric",month:"short"});
+const dLeft  = (end) => Math.max(0,Math.ceil((new Date(end)-new Date())/86400000));
+const genRef = (n)   => n.slice(0,3).toUpperCase()+Math.floor(1000+Math.random()*9000);
+
+const INIT = {
+  users:[
+    { id:"u1", name:"Ali Hassan", email:"ali@gmail.com", password:"1234", balance:5000, referralCode:"ALI1234", referredBy:null, createdAt:"2026-01-15" },
+    { id:"u2", name:"Sara Khan",  email:"sara@gmail.com", password:"1234", balance:800,  referralCode:"SAR5678", referredBy:"ALI1234", createdAt:"2026-02-10" },
+  ],
+  deposits:[
+    { id:"d1", userId:"u1", name:"Ali Hassan", amount:5000, tid:"TXN001", screenshot:"receipt.jpg", status:"approved", createdAt:"2026-03-01T10:00:00Z" },
+    { id:"d2", userId:"u2", name:"Sara Khan",  amount:800,  tid:"TXN002", screenshot:"ss.jpg",      status:"pending",  createdAt:"2026-04-04T09:00:00Z" },
+  ],
+  withdrawals:[
+    { id:"w1", userId:"u1", amount:400, accountName:"Ali Hassan", accountNumber:"03001234567", method:"JazzCash", status:"pending", createdAt:"2026-04-03T12:00:00Z" },
+  ],
+  activePlans:[
+    { id:"ap1", userId:"u1", planId:"pl2", planName:"Basic", invest:800, daily:40, days:30, startDate:"2026-03-20", endDate:"2026-04-19", status:"active", collectedDays:5, lastCollect:"2026-04-03" },
+  ],
+  referrals:[
+    { id:"r1", referrerId:"u1", referredId:"u2", referredName:"Sara Khan", bonus:200, createdAt:"2026-02-10" },
+  ],
+  chats:{
+    u1:[
+      { id:"cm1", from:"user",  text:"Hello, my deposit is approved?", time:"2026-04-04T09:00:00Z", type:"text", status:"read" },
+      { id:"cm2", from:"admin", text:"Yes, Rs 5000 has been added to your wallet ✅", time:"2026-04-04T09:05:00Z", type:"text", status:"read" },
+    ],
+    u2:[],
+  },
+  notifications:{
+    u1:[
+      { id:"n1", title:"Deposit Approved", body:"Your deposit of Rs 5,000 has been approved.", icon:"✅", time:"2026-03-01T10:30:00Z", read:true },
+      { id:"n2", title:"Plan Activated",   body:"Basic Plan activated. Collect Rs 40 daily.", icon:"📈", time:"2026-03-20T09:00:00Z", read:true },
+    ],
+    u2:[
+      { id:"n1", title:"Deposit Pending",  body:"Your deposit of Rs 800 is under review.",   icon:"⏳", time:"2026-04-04T09:00:00Z", read:false },
+    ],
+  },
+  adminNotifs:[
+    { id:"an1", type:"deposit", userId:"u2", userName:"Sara Khan", amount:800, depositId:"d2", read:false, time:"2026-04-04T09:00:00Z" },
+  ],
+};
+
+// ─── ROOT ─────────────────────────────────────────────────────────────────────
+export default function App() {
+  const [db,  setDb]    = useState(INIT);
+  const [auth, setAuth] = useState(null);
+  const [page, setPage] = useState("login"); // login | user | admin-portal-x7k2
+
+  const upDb = (fn) => setDb(p => fn(p));
+
+  // ── AUTH ──────────────────────────────────────────────────────────────────
+  const login = (email, password) => {
+    const u = db.users.find(x => x.email===email && x.password===password);
+    if (u) { setAuth({...u, role:"user"}); setPage("user"); return {ok:true}; }
+    return {ok:false, msg:"Invalid email or password."};
+  };
+
+  const adminLogin = (email, password) => {
+    if (email==="admin@investpro.com" && password==="Admin@secure123") {
+      setAuth({id:"a1",name:"Admin",role:"admin"}); setPage("admin-portal-x7k2"); return {ok:true};
+    }
+    return {ok:false, msg:"Invalid admin credentials."};
+  };
+
+  const register = (name, email, password, refCode) => {
+    if (!email.endsWith("@gmail.com")) return {ok:false, msg:"We only support Gmail accounts. Please use @gmail.com"};
+    if (db.users.find(u=>u.email===email)) return {ok:false, msg:"This email is already registered."};
+    const nu = {id:uid(), name, email, password, balance:0, referralCode:genRef(name), referredBy:refCode||null, createdAt:today()};
+    upDb(p=>({
+      ...p,
+      users:[...p.users, nu],
+      chats:{...p.chats,[nu.id]:[]},
+      notifications:{...p.notifications,[nu.id]:[]},
+    }));
+    if (refCode) {
+      const ref = db.users.find(u=>u.referralCode===refCode);
+      if (ref) {
+        upDb(p=>({
+          ...p,
+          users:p.users.map(u=>u.id===ref.id?{...u,balance:u.balance+200}:u),
+          referrals:[...p.referrals,{id:uid(),referrerId:ref.id,referredId:nu.id,referredName:name,bonus:200,createdAt:today()}],
+          notifications:{...p.notifications,[ref.id]:[...(p.notifications[ref.id]||[]),{id:uid(),title:"Referral Bonus!",body:`${name} joined using your code. +Rs 200 added.`,icon:"🎉",time:nowIso(),read:false}]},
+        }));
+      }
+    }
+    setAuth({...nu, role:"user"}); setPage("user"); return {ok:true};
+  };
+
+  const logout = () => { setAuth(null); setPage("login"); };
+
+  // ── DEPOSITS ──────────────────────────────────────────────────────────────
+  const submitDeposit = (data) => {
+    if (db.deposits.find(d=>d.tid===data.tid.toUpperCase())) return {ok:false,msg:"This Transaction ID already exists."};
+    if (!data.screenshot) return {ok:false,msg:"Please attach a payment screenshot."};
+    const dep = {id:uid(), userId:auth.id, name:data.name, amount:parseInt(data.amount), tid:data.tid.toUpperCase(), screenshot:data.screenshot, status:"pending", createdAt:nowIso()};
+    upDb(p=>({
+      ...p,
+      deposits:[...p.deposits, dep],
+      adminNotifs:[...p.adminNotifs,{id:uid(),type:"deposit",userId:auth.id,userName:auth.name,amount:dep.amount,depositId:dep.id,read:false,time:nowIso()}],
+      notifications:{...p.notifications,[auth.id]:[...(p.notifications[auth.id]||[]),{id:uid(),title:"Deposit Submitted",body:`Your deposit of ${fmt(dep.amount)} is under review.`,icon:"⏳",time:nowIso(),read:false}]},
+    }));
+    return {ok:true};
+  };
+
+  const approveDeposit = (depId) => {
+    upDb(p=>{
+      const dep = p.deposits.find(d=>d.id===depId);
+      if (!dep||dep.status!=="pending") return p;
+      return {
+        ...p,
+        deposits:p.deposits.map(d=>d.id===depId?{...d,status:"approved"}:d),
+        users:p.users.map(u=>u.id===dep.userId?{...u,balance:u.balance+dep.amount}:u),
+        adminNotifs:p.adminNotifs.map(n=>n.depositId===depId?{...n,read:true}:n),
+        notifications:{...p.notifications,[dep.userId]:[...(p.notifications[dep.userId]||[]),{id:uid(),title:"Deposit Approved ✅",body:`Rs ${dep.amount.toLocaleString()} added to your wallet.`,icon:"✅",time:nowIso(),read:false}]},
+      };
+    });
+  };
+
+  const rejectDeposit = (depId) => {
+    upDb(p=>{
+      const dep = p.deposits.find(d=>d.id===depId);
+      if (!dep) return p;
+      return {
+        ...p,
+        deposits:p.deposits.map(d=>d.id===depId?{...d,status:"rejected"}:d),
+        adminNotifs:p.adminNotifs.map(n=>n.depositId===depId?{...n,read:true}:n),
+        notifications:{...p.notifications,[dep.userId]:[...(p.notifications[dep.userId]||[]),{id:uid(),title:"Deposit Rejected ❌",body:`Your deposit of ${fmt(dep.amount)} was rejected. Contact support.`,icon:"❌",time:nowIso(),read:false}]},
+      };
+    });
+  };
+
+  // ── PLANS ─────────────────────────────────────────────────────────────────
+  const activatePlan = (planId) => {
+    const plan = PLANS.find(p=>p.id===planId);
+    const user = db.users.find(u=>u.id===auth.id);
+    if (!plan||!user) return {ok:false,msg:"Plan not found."};
+    if (user.balance < plan.invest) return {ok:false,msg:`Insufficient balance. Need ${fmt(plan.invest)}, have ${fmt(user.balance)}.`};
+    const start = today();
+    const endD  = new Date(); endD.setDate(endD.getDate()+plan.days);
+    const end   = endD.toISOString().slice(0,10);
+    const ap = {id:uid(), userId:auth.id, planId, planName:plan.name, invest:plan.invest, daily:plan.daily, days:plan.days, startDate:start, endDate:end, status:"active", collectedDays:0, lastCollect:null};
+    upDb(p=>({
+      ...p,
+      activePlans:[...p.activePlans, ap],
+      users:p.users.map(u=>u.id===auth.id?{...u,balance:u.balance-plan.invest}:u),
+      notifications:{...p.notifications,[auth.id]:[...(p.notifications[auth.id]||[]),{id:uid(),title:`${plan.name} Plan Activated!`,body:`Collect Rs ${plan.daily} daily for ${plan.days} days.`,icon:"📈",time:nowIso(),read:false}]},
+    }));
+    return {ok:true};
+  };
+
+  const collectDaily = (apId) => {
+    upDb(p=>{
+      const ap = p.activePlans.find(x=>x.id===apId);
+      if (!ap||ap.status!=="active") return p;
+      if (ap.lastCollect===today()) return p; // already collected today
+      if (ap.collectedDays >= ap.days) return p;
+      const newDays = ap.collectedDays+1;
+      const done    = newDays >= ap.days;
+      return {
+        ...p,
+        activePlans:p.activePlans.map(x=>x.id===apId?{...x,collectedDays:newDays,lastCollect:today(),status:done?"completed":"active"}:x),
+        users:p.users.map(u=>u.id===ap.userId?{...u,balance:u.balance+ap.daily}:u),
+        notifications:{...p.notifications,[ap.userId]:[...(p.notifications[ap.userId]||[]),{id:uid(),title:"Daily Return Collected!",body:`Rs ${ap.daily} added to your wallet.`,icon:"💰",time:nowIso(),read:false}]},
+      };
+    });
+  };
+
+  // ── WITHDRAWALS ───────────────────────────────────────────────────────────
+  const submitWithdrawal = (data) => {
+    const user = db.users.find(u=>u.id===auth.id);
+    if (!user||user.balance<400) return {ok:false,msg:"Minimum withdrawal is Rs 400."};
+    if (data.amount<400) return {ok:false,msg:"Minimum withdrawal amount is Rs 400."};
+    if (user.balance<data.amount) return {ok:false,msg:`Insufficient balance. Available: ${fmt(user.balance)}`};
+    const wd = {id:uid(), userId:auth.id, userName:auth.name, amount:parseInt(data.amount), accountName:data.accountName, accountNumber:data.accountNumber, method:data.method, status:"pending", createdAt:nowIso()};
+    upDb(p=>({
+      ...p,
+      withdrawals:[...p.withdrawals, wd],
+      users:p.users.map(u=>u.id===auth.id?{...u,balance:u.balance-wd.amount}:u),
+      notifications:{...p.notifications,[auth.id]:[...(p.notifications[auth.id]||[]),{id:uid(),title:"Withdrawal Submitted",body:`Rs ${wd.amount.toLocaleString()} withdrawal request submitted.`,icon:"💸",time:nowIso(),read:false}]},
+    }));
+    return {ok:true};
+  };
+
+  const processWithdrawal = (wdId, action) => {
+    upDb(p=>{
+      const wd = p.withdrawals.find(x=>x.id===wdId);
+      if (!wd||wd.status!=="pending") return p;
+      const newStatus = action==="approve"?"approved":"rejected";
+      const users = action==="rejected" ? p.users.map(u=>u.id===wd.userId?{...u,balance:u.balance+wd.amount}:u) : p.users;
+      return {
+        ...p,
+        withdrawals:p.withdrawals.map(x=>x.id===wdId?{...x,status:newStatus}:x),
+        users,
+        notifications:{...p.notifications,[wd.userId]:[...(p.notifications[wd.userId]||[]),{id:uid(),title:`Withdrawal ${action==="approve"?"Approved ✅":"Rejected ❌"}`,body:`Your withdrawal of ${fmt(wd.amount)} has been ${newStatus}.`,icon:action==="approve"?"✅":"❌",time:nowIso(),read:false}]},
+      };
+    });
+  };
+
+  // ── CHAT ─────────────────────────────────────────────────────────────────
+  const sendMsg = (userId, text, fromRole, type="text", mediaUrl=null) => {
+    const msg = {id:uid(), from:fromRole, text, type, mediaUrl, time:nowIso(), status:"sent"};
+    upDb(p=>({...p, chats:{...p.chats,[userId]:[...(p.chats[userId]||[]),msg]}}));
+    setTimeout(()=>upDb(p=>({...p,chats:{...p.chats,[userId]:(p.chats[userId]||[]).map(m=>m.id===msg.id?{...m,status:"delivered"}:m)}})),1000);
+  };
+
+  const markRead = (userId) => upDb(p=>({...p,chats:{...p.chats,[userId]:(p.chats[userId]||[]).map(m=>({...m,status:"read"}))}}));
+  const markNotifsRead = (userId) => upDb(p=>({...p,notifications:{...p.notifications,[userId]:(p.notifications[userId]||[]).map(n=>({...n,read:true}))}}));
+
+  const freshUser = auth?.role==="user" ? db.users.find(u=>u.id===auth.id) : null;
+
+  return (
+    <div style={{fontFamily:"'Segoe UI',Tahoma,sans-serif",minHeight:"100vh",background:"#060d1f",color:"#e2e8f0"}}>
+      <style>{CSS}</style>
+      {page==="login"              && <AuthPage onLogin={login} onRegister={register} onAdminHint={()=>setPage("admin-portal-x7k2")} />}
+      {page==="user"               && auth?.role==="user"  && <UserApp  user={freshUser} db={db} auth={auth} onLogout={logout} onSubmitDeposit={submitDeposit} onActivatePlan={activatePlan} onCollectDaily={collectDaily} onSubmitWithdrawal={submitWithdrawal} onSendMsg={sendMsg} onMarkRead={markRead} onMarkNotifsRead={markNotifsRead} />}
+      {page==="admin-portal-x7k2"  && auth?.role==="admin" && <AdminApp admin={auth} db={db} onLogout={logout} onApproveDeposit={approveDeposit} onRejectDeposit={rejectDeposit} onProcessWithdrawal={processWithdrawal} onSendMsg={sendMsg} />}
+      {page==="admin-portal-x7k2"  && !auth               && <AdminAuth onLogin={adminLogin} onBack={()=>setPage("login")} />}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// AUTH PAGE
+// ═══════════════════════════════════════════════════════════════════════════════
+function AuthPage({ onLogin, onRegister, onAdminHint }) {
+  const [mode, setMode] = useState("login");
+  const [f, setF] = useState({name:"",email:"",password:"",ref:""});
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+  const set = (k,v) => setF(p=>({...p,[k]:v}));
+
+  const validateEmail = (email) => {
+    if (!email.includes("@")) return null;
+    if (!email.endsWith("@gmail.com")) return "We didn't support this domain, please try another.";
+    return null;
+  };
+
+  const submit = async () => {
+    setErr(""); setLoading(true);
+    await new Promise(r=>setTimeout(r,400));
+    const emailErr = validateEmail(f.email);
+    if (emailErr) { setErr(emailErr); setLoading(false); return; }
+    if (mode==="login") {
+      const r = onLogin(f.email, f.password);
+      if (!r.ok) setErr(r.msg);
+    } else {
+      if (!f.name||!f.email||!f.password) { setErr("Please fill all required fields."); setLoading(false); return; }
+      if (f.password.length<4) { setErr("Password must be at least 4 characters."); setLoading(false); return; }
+      const r = onRegister(f.name, f.email, f.password, f.ref);
+      if (!r.ok) setErr(r.msg);
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div style={{minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:20,background:"radial-gradient(ellipse at 50% -10%, rgba(16,185,129,0.18) 0%, transparent 55%), #060d1f"}}>
+      {/* Logo */}
+      <div style={{textAlign:"center",marginBottom:32}} className="fu">
+        <div style={{width:72,height:72,borderRadius:22,background:"linear-gradient(135deg,#10b981,#059669)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:36,margin:"0 auto 12px",boxShadow:"0 12px 40px rgba(16,185,129,0.4)"}}>💰</div>
+        <div style={{fontSize:28,fontWeight:900,color:"#fff",letterSpacing:0.5}}>InvestPro</div>
+        <div style={{fontSize:13,color:"#475569",marginTop:4}}>Smart Earning Platform</div>
+      </div>
+
+      <div style={{width:"100%",maxWidth:420,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:24,padding:"32px 28px",boxShadow:"0 30px 80px rgba(0,0,0,0.5)"}} className="fu">
+        {/* Tabs */}
+        <div style={{display:"flex",background:"rgba(255,255,255,0.04)",borderRadius:14,padding:4,marginBottom:24}}>
+          {["login","register"].map(m=>(
+            <button key={m} onClick={()=>{setMode(m);setErr("");}} style={{flex:1,padding:"11px",borderRadius:12,border:"none",background:mode===m?"#10b981":"transparent",color:mode===m?"#fff":"#64748b",fontWeight:700,fontSize:14,cursor:"pointer",transition:"all .25s"}}>
+              {m==="login"?"Sign In":"Create Account"}
+            </button>
+          ))}
+        </div>
+
+        {mode==="register" && <Inp label="Full Name" placeholder="Muhammad Ali" value={f.name} onChange={v=>set("name",v)} />}
+        <Inp label="Gmail Address" type="email" placeholder="yourname@gmail.com" value={f.email} onChange={v=>set("email",v)}
+          hint={f.email && !f.email.endsWith("@gmail.com") && f.email.includes("@") ? "⚠️ Only @gmail.com is supported" : null} />
+        <Inp label="Password" type="password" placeholder="••••••••" value={f.password} onChange={v=>set("password",v)} onEnter={submit} />
+        {mode==="register" && <Inp label="Referral Code (Optional)" placeholder="Friend's referral code" value={f.ref} onChange={v=>set("ref",v)} />}
+
+        {err && <div style={{background:"rgba(239,68,68,0.12)",border:"1px solid rgba(239,68,68,0.3)",color:"#fca5a5",padding:"11px 14px",borderRadius:12,marginTop:14,fontSize:14,lineHeight:1.5}}>{err}</div>}
+
+        <button onClick={submit} disabled={loading} style={{width:"100%",padding:"14px",borderRadius:14,border:"none",background:loading?"#1e293b":"linear-gradient(135deg,#10b981,#059669)",color:loading?"#475569":"#fff",fontWeight:800,fontSize:16,cursor:loading?"not-allowed":"pointer",marginTop:20,boxShadow:loading?"none":"0 6px 24px rgba(16,185,129,0.35)",transition:"all .2s"}}>
+          {loading ? "Please wait..." : mode==="login" ? "Sign In →" : "Create Account 🎉"}
+        </button>
+
+        <div style={{textAlign:"center",marginTop:18,fontSize:13,color:"#475569"}}>
+          {mode==="login" ? <>Don't have an account? <span style={{color:"#10b981",cursor:"pointer",fontWeight:700}} onClick={()=>{setMode("register");setErr("");}}>Register</span></> : <>Already have an account? <span style={{color:"#10b981",cursor:"pointer",fontWeight:700}} onClick={()=>{setMode("login");setErr("");}}>Sign In</span></>}
+        </div>
+      </div>
+
+      {/* Hidden admin hint — no visible link, just URL navigation */}
+      <div style={{marginTop:24,opacity:0,pointerEvents:"none"}} onClick={onAdminHint}>.</div>
+    </div>
+  );
+}
+
+function AdminAuth({ onLogin, onBack }) {
+  const [f,setF]=useState({email:"",password:""});
+  const [err,setErr]=useState("");
+  const submit=()=>{const r=onLogin(f.email,f.password);if(!r.ok)setErr(r.msg);};
+  return (
+    <div style={{minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:20,background:"radial-gradient(ellipse at 50% -10%, rgba(245,158,11,0.15) 0%, transparent 55%), #060d1f"}}>
+      <div style={{width:"100%",maxWidth:400,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(245,158,11,0.2)",borderRadius:24,padding:"36px 28px",boxShadow:"0 30px 80px rgba(0,0,0,0.5)"}} className="fu">
+        <div style={{textAlign:"center",marginBottom:28}}>
+          <div style={{fontSize:40,marginBottom:8}}>🔐</div>
+          <div style={{fontSize:22,fontWeight:900,color:"#f59e0b"}}>Secure Admin Access</div>
+          <div style={{fontSize:13,color:"#475569",marginTop:4}}>Authorized personnel only</div>
+        </div>
+        <Inp label="Admin Email" type="email" placeholder="admin@investpro.com" value={f.email} onChange={v=>setF(p=>({...p,email:v}))} accent="#f59e0b"/>
+        <Inp label="Password" type="password" placeholder="••••••••" value={f.password} onChange={v=>setF(p=>({...p,password:v}))} onEnter={submit} accent="#f59e0b"/>
+        {err&&<div style={{background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.3)",color:"#fca5a5",padding:"10px 14px",borderRadius:10,marginTop:12,fontSize:14}}>{err}</div>}
+        <button onClick={submit} style={{width:"100%",padding:"14px",borderRadius:14,border:"none",background:"linear-gradient(135deg,#f59e0b,#d97706)",color:"#fff",fontWeight:800,fontSize:16,cursor:"pointer",marginTop:20,boxShadow:"0 6px 24px rgba(245,158,11,0.3)"}}>Access Dashboard →</button>
+        <p style={{textAlign:"center",marginTop:16}}><span style={{color:"#f59e0b",cursor:"pointer",fontSize:14}} onClick={onBack}>← Back</span></p>
+        <div style={{marginTop:16,background:"rgba(0,0,0,0.2)",borderRadius:10,padding:"10px 14px",fontSize:12,color:"#334155",textAlign:"center"}}>Demo: admin@investpro.com / Admin@secure123</div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// USER APP — 9 pages
+// ═══════════════════════════════════════════════════════════════════════════════
+function UserApp({ user, db, auth, onLogout, onSubmitDeposit, onActivatePlan, onCollectDaily, onSubmitWithdrawal, onSendMsg, onMarkRead, onMarkNotifsRead }) {
+  const [tab, setTab]       = useState("home");
+  const [drawer, setDrawer] = useState(false);
+
+  const myDeposits    = db.deposits.filter(d=>d.userId===user?.id);
+  const myWithdrawals = db.withdrawals.filter(w=>w.userId===user?.id);
+  const myPlans       = db.activePlans.filter(p=>p.userId===user?.id);
+  const myReferrals   = db.referrals.filter(r=>r.referrerId===user?.id);
+  const myChats       = db.chats[user?.id]||[];
+  const myNotifs      = db.notifications[user?.id]||[];
+  const unreadNotifs  = myNotifs.filter(n=>!n.read).length;
+  const unreadMsgs    = myChats.filter(m=>m.from==="admin"&&m.status!=="read").length;
+
+  const BOT_NAV = [
+    {id:"home",    icon:"🏠", label:"Home"},
+    {id:"plans",   icon:"📈", label:"Plans"},
+    {id:"wallet",  icon:"👛", label:"Wallet"},
+    {id:"referral",icon:"👥", label:"Refer"},
+    {id:"more",    icon:"⋯",  label:"More"},
+  ];
+
+  const ALL_TABS = [
+    {id:"home",      icon:"🏠", label:"Home"},
+    {id:"deposit",   icon:"💳", label:"Deposit"},
+    {id:"plans",     icon:"📈", label:"Plans"},
+    {id:"myplans",   icon:"📊", label:"My Plans"},
+    {id:"wallet",    icon:"👛", label:"Wallet"},
+    {id:"withdraw",  icon:"💸", label:"Withdraw"},
+    {id:"referral",  icon:"👥", label:"Referral"},
+    {id:"chat",      icon:"💬", label:"Support", badge:unreadMsgs},
+    {id:"notifs",    icon:"🔔", label:"Notifications", badge:unreadNotifs},
+    {id:"profile",   icon:"👤", label:"Profile"},
+  ];
+
+  const navTo = (t) => { setTab(t); setDrawer(false); };
+
+  return (
+    <div style={{minHeight:"100vh",paddingBottom:80}}>
+      {/* Top bar */}
+      <div style={{position:"sticky",top:0,zIndex:50,background:"rgba(6,13,31,0.96)",backdropFilter:"blur(16px)",borderBottom:"1px solid rgba(255,255,255,0.06)",padding:"0 16px",height:60,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+        <button onClick={()=>setDrawer(true)} style={{background:"rgba(16,185,129,0.1)",border:"1.5px solid rgba(16,185,129,0.25)",borderRadius:10,padding:"7px 10px",cursor:"pointer",display:"flex",flexDirection:"column",gap:5,alignItems:"center",position:"relative"}}>
+          {[22,15,22].map((w,i)=><span key={i} style={{display:"block",width:w,height:2,background:"#10b981",borderRadius:2}}/>)}
+          {(unreadNotifs+unreadMsgs)>0 && <span style={{position:"absolute",top:-5,right:-5,background:"#ef4444",color:"#fff",borderRadius:"50%",width:17,height:17,fontSize:10,fontWeight:900,display:"flex",alignItems:"center",justifyContent:"center"}}>{unreadNotifs+unreadMsgs}</span>}
+        </button>
+        <span style={{fontWeight:900,fontSize:18}}>{ALL_TABS.find(t=>t.id===tab)?.label||"Home"}</span>
+        <button onClick={()=>navTo("notifs")} style={{background:"rgba(255,255,255,0.05)",border:"none",borderRadius:10,width:38,height:38,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,position:"relative"}}>
+          🔔{unreadNotifs>0&&<span style={{position:"absolute",top:-2,right:-2,background:"#ef4444",color:"#fff",borderRadius:"50%",width:15,height:15,fontSize:9,fontWeight:900,display:"flex",alignItems:"center",justifyContent:"center"}}>{unreadNotifs}</span>}
+        </button>
+      </div>
+
+      {/* Drawer */}
+      <Drawer open={drawer} onClose={()=>setDrawer(false)}>
+        <div style={{padding:"54px 20px 20px",borderBottom:"1px solid rgba(255,255,255,0.06)"}}>
+          <Av name={user?.name} size={52} color="#10b981"/>
+          <p style={{fontWeight:800,fontSize:16,margin:"10px 0 2px"}}>{user?.name}</p>
+          <p style={{color:"#475569",fontSize:13,margin:0}}>{user?.email}</p>
+          <div style={{marginTop:12,background:"rgba(16,185,129,0.1)",border:"1px solid rgba(16,185,129,0.2)",borderRadius:12,padding:"10px 14px"}}>
+            <p style={{fontSize:12,color:"#6ee7b7",margin:"0 0 2px"}}>Wallet Balance</p>
+            <p style={{fontSize:22,fontWeight:900,color:"#10b981",margin:0}}>{fmt(user?.balance)}</p>
+          </div>
+        </div>
+        <div style={{flex:1,overflowY:"auto",padding:"12px 10px"}}>
+          {ALL_TABS.map(t=>(
+            <div key={t.id} onClick={()=>navTo(t.id)} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:12,marginBottom:2,cursor:"pointer",background:tab===t.id?"rgba(16,185,129,0.12)":"transparent",border:`1px solid ${tab===t.id?"rgba(16,185,129,0.25)":"transparent"}`,color:tab===t.id?"#10b981":"#94a3b8",fontWeight:tab===t.id?700:500,fontSize:15,transition:"all .2s"}} className="nav-row">
+              <span style={{fontSize:19,width:26,textAlign:"center"}}>{t.icon}</span>
+              <span style={{flex:1}}>{t.label}</span>
+              {t.badge>0&&<span style={{background:"#ef4444",color:"#fff",borderRadius:20,padding:"2px 8px",fontSize:11,fontWeight:900}}>{t.badge}</span>}
+            </div>
+          ))}
+        </div>
+        <div style={{padding:"0 10px"}}>
+          <div onClick={onLogout} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:12,cursor:"pointer",color:"#ef4444",fontSize:15,border:"1px solid rgba(239,68,68,0.2)",background:"rgba(239,68,68,0.05)"}} className="nav-row">🚪 <span>Logout</span></div>
+        </div>
+      </Drawer>
+
+      {/* Pages */}
+      <div style={{padding:"16px 16px",maxWidth:620,margin:"0 auto",paddingBottom:20}}>
+        {tab==="home"     && <HomePage user={user} myPlans={myPlans} myDeposits={myDeposits} onNav={navTo} onCollect={onCollectDaily}/>}
+        {tab==="deposit"  && <DepositPage onSubmit={onSubmitDeposit} deposits={myDeposits}/>}
+        {tab==="plans"    && <PlansPage user={user} myPlans={myPlans} onActivate={onActivatePlan} onNav={navTo}/>}
+        {tab==="myplans"  && <MyPlansPage myPlans={myPlans} onCollect={onCollectDaily}/>}
+        {tab==="wallet"   && <WalletPage user={user} deposits={myDeposits} withdrawals={myWithdrawals} onNav={navTo}/>}
+        {tab==="withdraw" && <WithdrawPage user={user} withdrawals={myWithdrawals} onSubmit={onSubmitWithdrawal}/>}
+        {tab==="referral" && <ReferralPage user={user} referrals={myReferrals}/>}
+        {tab==="chat"     && <ChatWin messages={myChats} onSend={t=>onSendMsg(auth.id,t.text,"user",t.type,t.url)} selfRole="user" partnerName="Support Team" onMarkRead={()=>onMarkRead(auth.id)}/>}
+        {tab==="notifs"   && <NotifsPage notifs={myNotifs} onMarkRead={()=>onMarkNotifsRead(auth.id)}/>}
+        {tab==="profile"  && <ProfilePage user={user} myPlans={myPlans} myDeposits={myDeposits} myReferrals={myReferrals} onLogout={onLogout}/>}
+        {tab==="more"     && <MorePage onNav={navTo}/>}
+      </div>
+
+      {/* Bottom Nav */}
+      <div style={{position:"fixed",bottom:0,left:0,right:0,background:"rgba(6,13,31,0.97)",backdropFilter:"blur(16px)",borderTop:"1px solid rgba(255,255,255,0.07)",display:"flex",zIndex:50,padding:"8px 0 env(safe-area-inset-bottom,10px)"}}>
+        {BOT_NAV.map(n=>(
+          <button key={n.id} onClick={()=>navTo(n.id==="more"?"deposit":n.id)} style={{flex:1,border:"none",background:"transparent",display:"flex",flexDirection:"column",alignItems:"center",gap:4,cursor:"pointer",padding:"6px 4px",position:"relative"}}>
+            <span style={{fontSize:22,filter:tab===n.id?"none":"grayscale(0.5) opacity(0.55)",transition:"all .2s"}}>{n.icon}</span>
+            <span style={{fontSize:10,fontWeight:tab===n.id?700:400,color:tab===n.id?"#10b981":"#475569",transition:"color .2s"}}>{n.label}</span>
+            {tab===n.id&&<div style={{position:"absolute",bottom:-8,width:28,height:3,background:"#10b981",borderRadius:"3px 3px 0 0"}}/>}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── HOME ──────────────────────────────────────────────────────────────────────
+function HomePage({ user, myPlans, myDeposits, onNav, onCollect }) {
+  const active = myPlans.filter(p=>p.status==="active");
+  const todayCollectable = active.filter(p=>p.lastCollect!==today());
+  const totalEarnable = todayCollectable.reduce((s,p)=>s+p.daily,0);
+
+  return (
+    <div className="fu">
+      {/* Wallet Card */}
+      <div style={{background:"linear-gradient(135deg,#064e3b 0%,#065f46 50%,#047857 100%)",borderRadius:24,padding:"26px 22px",marginBottom:18,position:"relative",overflow:"hidden",boxShadow:"0 20px 60px rgba(16,185,129,0.2)"}}>
+        <div style={{position:"absolute",top:-50,right:-50,width:180,height:180,borderRadius:"50%",background:"rgba(255,255,255,0.06)"}}/>
+        <div style={{position:"absolute",bottom:-30,left:-20,width:120,height:120,borderRadius:"50%",background:"rgba(255,255,255,0.04)"}}/>
+        <p style={{fontSize:12,color:"rgba(255,255,255,0.6)",margin:"0 0 4px",textTransform:"uppercase",letterSpacing:1.5}}>Total Balance</p>
+        <p style={{fontSize:42,fontWeight:900,color:"#fff",margin:"0 0 20px",letterSpacing:-2}}>{fmt(user?.balance)}</p>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          <button onClick={()=>onNav("deposit")} style={{padding:"12px",borderRadius:14,border:"1px solid rgba(255,255,255,0.2)",background:"rgba(255,255,255,0.1)",color:"#fff",fontWeight:700,fontSize:14,cursor:"pointer",backdropFilter:"blur(4px)"}}>+ Deposit</button>
+          <button onClick={()=>onNav("withdraw")} style={{padding:"12px",borderRadius:14,border:"1px solid rgba(255,255,255,0.2)",background:"rgba(255,255,255,0.1)",color:"#fff",fontWeight:700,fontSize:14,cursor:"pointer",backdropFilter:"blur(4px)"}}>↑ Withdraw</button>
+        </div>
+      </div>
+
+      {/* Collect Banner */}
+      {todayCollectable.length>0 && (
+        <div style={{background:"linear-gradient(135deg,rgba(245,158,11,0.15),rgba(245,158,11,0.05))",border:"1px solid rgba(245,158,11,0.3)",borderRadius:18,padding:"16px 18px",marginBottom:18,display:"flex",alignItems:"center",gap:14}}>
+          <span style={{fontSize:32}}>💰</span>
+          <div style={{flex:1}}>
+            <p style={{fontWeight:800,fontSize:15,margin:"0 0 2px",color:"#fbbf24"}}>Daily Returns Available!</p>
+            <p style={{color:"#94a3b8",fontSize:13,margin:0}}>{fmt(totalEarnable)} ready to collect from {todayCollectable.length} plan(s)</p>
+          </div>
+          <button onClick={()=>onNav("myplans")} style={{background:"#f59e0b",border:"none",borderRadius:12,padding:"10px 16px",color:"#fff",fontWeight:800,fontSize:13,cursor:"pointer",flexShrink:0}}>Collect</button>
+        </div>
+      )}
+
+      {/* Quick Actions */}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:20}}>
+        {[["💳","Deposit","Add balance","deposit","#10b981"],["📈","Plans","Start earning","plans","#3b82f6"],["💸","Withdraw","Cash out","withdraw","#8b5cf6"],["👥","Referral","Invite friends","referral","#f59e0b"]].map(([ic,lb,sub,id,col])=>(
+          <button key={id} onClick={()=>onNav(id)} style={{padding:"16px 14px",borderRadius:18,border:`1px solid ${col}20`,background:`${col}0a`,color:col,fontWeight:800,fontSize:14,cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"flex-start",gap:5,textAlign:"left",transition:"all .2s"}} className="qbtn">
+            <span style={{fontSize:26}}>{ic}</span>
+            <span>{lb}</span>
+            <span style={{fontWeight:400,fontSize:12,color:"#64748b"}}>{sub}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* Active Plans Summary */}
+      {active.length>0&&(
+        <>
+          <SH>Active Plans ({active.length})</SH>
+          {active.slice(0,2).map(ap=><MiniPlanCard key={ap.id} ap={ap} onCollect={onCollect}/>)}
+          {active.length>2&&<button onClick={()=>onNav("myplans")} style={{width:"100%",padding:"12px",borderRadius:14,border:"1px solid rgba(255,255,255,0.08)",background:"transparent",color:"#94a3b8",fontWeight:600,fontSize:14,cursor:"pointer",marginTop:4}}>View all {active.length} plans →</button>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function MiniPlanCard({ ap, onCollect }) {
+  const plan = PLANS.find(p=>p.id===ap.planId)||{color:"#10b981"};
+  const canCollect = ap.lastCollect!==today() && ap.status==="active";
+  const progress = Math.min(100,Math.round((ap.collectedDays/ap.days)*100));
+  return (
+    <div style={{background:`${plan.color}08`,border:`1px solid ${plan.color}22`,borderRadius:16,padding:"14px 16px",marginBottom:10}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+        <p style={{fontWeight:800,fontSize:15,margin:0,color:plan.color}}>{ap.planName} Plan</p>
+        <p style={{color:"#10b981",fontWeight:900,margin:0,fontSize:15}}>+{fmt(ap.daily)}/day</p>
+      </div>
+      <div style={{background:"rgba(255,255,255,0.06)",borderRadius:6,height:6,overflow:"hidden",marginBottom:8}}>
+        <div style={{height:"100%",width:`${progress}%`,background:`linear-gradient(90deg,${plan.color},${plan.color}88)`,borderRadius:6,transition:"width .8s"}}/>
+      </div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+        <span style={{fontSize:12,color:"#475569"}}>{ap.collectedDays}/{ap.days} days · {dLeft(ap.endDate)} left</span>
+        <button onClick={()=>canCollect&&onCollect(ap.id)} style={{padding:"7px 14px",borderRadius:10,border:"none",background:canCollect?"linear-gradient(135deg,#10b981,#059669)":"rgba(255,255,255,0.06)",color:canCollect?"#fff":"#334155",fontWeight:700,fontSize:13,cursor:canCollect?"pointer":"not-allowed",transition:"all .2s"}}>
+          {canCollect?"Collect "+fmt(ap.daily):"Collected ✓"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── DEPOSIT ───────────────────────────────────────────────────────────────────
+function DepositPage({ onSubmit, deposits }) {
+  const [f,setF]=useState({name:"",amount:"",tid:"",screenshot:null,screenshotName:""});
+  const [msg,setMsg]=useState(null);
+  const set=(k,v)=>setF(p=>({...p,[k]:v}));
+
+  const handleFile=(e)=>{
+    const file=e.target.files[0];
+    if(file){set("screenshot",file.name);set("screenshotName",file.name);}
+  };
+
+  const submit=()=>{
+    setMsg(null);
+    if(!f.name||!f.amount||!f.tid){setMsg({t:"e",m:"Please fill all required fields."});return;}
+    if(isNaN(f.amount)||parseInt(f.amount)<100){setMsg({t:"e",m:"Minimum deposit is Rs 100."});return;}
+    if(!f.screenshot){setMsg({t:"e",m:"Please attach your payment screenshot. It is required."});return;}
+    const r=onSubmit(f);
+    if(!r.ok){setMsg({t:"e",m:r.msg});return;}
+    setMsg({t:"s",m:"✅ Deposit request submitted! Admin will review and approve shortly."});
+    setF({name:"",amount:"",tid:"",screenshot:null,screenshotName:""});
+  };
+
+  return (
+    <div className="fu">
+      {/* Instructions */}
+      <div style={{background:"rgba(16,185,129,0.06)",border:"1px solid rgba(16,185,129,0.18)",borderRadius:20,padding:20,marginBottom:16}}>
+        <p style={{fontWeight:800,fontSize:16,margin:"0 0 14px",display:"flex",alignItems:"center",gap:8}}>📱 JazzCash Payment Instructions</p>
+        <div style={{color:"#94a3b8",fontSize:14,lineHeight:2.3}}>
+          <div>1️⃣ Open JazzCash app or dial <b style={{color:"#e2e8f0"}}>*786#</b></div>
+          <div>2️⃣ Select <b style={{color:"#e2e8f0"}}>"Send Money"</b></div>
+          <div>3️⃣ Send to: <b style={{color:"#10b981",fontSize:17}}>0300-1234567</b></div>
+          <div>4️⃣ Account Name: <b style={{color:"#10b981"}}>InvestPro Pvt Ltd</b></div>
+          <div>5️⃣ Take a <b style={{color:"#fbbf24"}}>screenshot</b> of confirmation</div>
+          <div>6️⃣ Fill form below and attach screenshot</div>
+        </div>
+      </div>
+
+      <div style={S.card}>
+        <p style={{fontWeight:800,fontSize:17,margin:"0 0 18px"}}>💳 Submit Deposit</p>
+        <Inp label="Your Name" placeholder="Name as on JazzCash account" value={f.name} onChange={v=>set("name",v)}/>
+        <Inp label="Amount (Rs)" type="number" placeholder="Minimum Rs 100" value={f.amount} onChange={v=>set("amount",v)}/>
+        {f.amount&&parseInt(f.amount)>=100&&(
+          <div style={{background:"rgba(16,185,129,0.08)",border:"1px solid rgba(16,185,129,0.2)",borderRadius:10,padding:"10px 14px",fontSize:13,color:"#6ee7b7",marginTop:4}}>Will be added to wallet: <b style={{fontSize:15}}>{fmt(parseInt(f.amount))}</b></div>
+        )}
+        <Inp label="Transaction ID (TID)" placeholder="e.g. TXN123456789" value={f.tid} onChange={v=>set("tid",v)}/>
+
+        {/* Screenshot Upload — Required */}
+        <div style={{marginTop:16}}>
+          <label style={{display:"block",fontSize:13,color:"#94a3b8",fontWeight:600,marginBottom:6}}>
+            Payment Screenshot <span style={{color:"#ef4444"}}>*</span> <span style={{fontWeight:400,color:"#475569"}}>(Required)</span>
+          </label>
+          <label style={{display:"flex",alignItems:"center",gap:12,background:f.screenshotName?"rgba(16,185,129,0.08)":"rgba(255,255,255,0.03)",border:`2px dashed ${f.screenshotName?"rgba(16,185,129,0.4)":"rgba(255,255,255,0.1)"}`,borderRadius:14,padding:"16px 18px",cursor:"pointer",transition:"all .2s"}}>
+            <span style={{fontSize:28}}>{f.screenshotName?"📷":"📎"}</span>
+            <div style={{flex:1}}>
+              <p style={{fontWeight:600,fontSize:14,margin:0,color:f.screenshotName?"#10b981":"#64748b"}}>{f.screenshotName||"Attach Payment Screenshot"}</p>
+              <p style={{fontSize:12,color:"#475569",margin:"2px 0 0"}}>{f.screenshotName?"File selected ✓":"JPG, PNG, PDF — tap to select"}</p>
+            </div>
+            <input type="file" accept="image/*,.pdf" style={{display:"none"}} onChange={handleFile}/>
+          </label>
+        </div>
+
+        {msg&&<MBox msg={msg}/>}
+        <button onClick={submit} style={{...S.primaryBtn,marginTop:20}}>Submit Deposit Request ✉️</button>
+      </div>
+
+      {deposits.length>0&&(
+        <>
+          <SH style={{marginTop:22}}>Deposit History</SH>
+          {[...deposits].reverse().map(d=>(
+            <div key={d.id} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",gap:12}}>
+              <div style={{width:42,height:42,borderRadius:12,background:`${d.status==="approved"?"#10b981":d.status==="pending"?"#f59e0b":"#ef4444"}15`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0}}>
+                {d.status==="approved"?"✅":d.status==="pending"?"⏳":"❌"}
+              </div>
+              <div style={{flex:1}}>
+                <p style={{fontWeight:700,margin:0}}>TID: {d.tid}</p>
+                <p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{fmtD(d.createdAt)} · {d.screenshot?"📷 Screenshot attached":"No screenshot"}</p>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <p style={{fontWeight:900,color:"#10b981",margin:0}}>{fmt(d.amount)}</p>
+                <SBadge status={d.status}/>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── PLANS ─────────────────────────────────────────────────────────────────────
+function PlansPage({ user, myPlans, onActivate, onNav }) {
+  const [msg,setMsg]=useState(null);
+  const [confirm,setConfirm]=useState(null);
+
+  const doActivate=(planId)=>{
+    const r=onActivate(planId);
+    setConfirm(null);
+    if(!r.ok){setMsg({t:"e",m:r.msg});return;}
+    setMsg({t:"s",m:"✅ Plan activated! Go to My Plans to collect daily returns."});
+  };
+
+  return (
+    <div className="fu">
+      {msg&&<MBox msg={msg}/>}
+      <p style={{fontSize:13,color:"#64748b",marginBottom:18,lineHeight:1.7}}>Activate a plan with your wallet balance and collect daily returns for 30 days.</p>
+
+      <div style={{display:"grid",gap:14,marginBottom:20}}>
+        {PLANS.map(plan=>{
+          const myActive=myPlans.find(ap=>ap.planId===plan.id&&ap.status==="active");
+          const canAfford=user?.balance>=plan.invest;
+          return (
+            <div key={plan.id} style={{background:`linear-gradient(135deg,${plan.color}0c,rgba(255,255,255,0.02))`,border:`1px solid ${plan.color}25`,borderRadius:22,padding:"20px 18px",position:"relative",overflow:"hidden"}}>
+              {plan.id==="pl2"&&<div style={{position:"absolute",top:14,right:14,background:plan.color,color:"#fff",fontSize:10,fontWeight:900,padding:"3px 10px",borderRadius:20}}>POPULAR</div>}
+              <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:16}}>
+                <div style={{width:50,height:50,borderRadius:16,background:`${plan.color}18`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:26,flexShrink:0}}>{plan.icon}</div>
+                <div>
+                  <p style={{fontWeight:900,fontSize:19,margin:0,color:plan.color}}>{plan.name}</p>
+                  <p style={{color:"#64748b",fontSize:13,margin:0}}>30 days · Fixed daily return</p>
+                </div>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:16}}>
+                {[["💰 Invest",fmt(plan.invest)],["📅 Daily",fmt(plan.daily)],["🎯 Total",fmt(plan.total)]].map(([l,v])=>(
+                  <div key={l} style={{background:"rgba(255,255,255,0.05)",borderRadius:12,padding:"10px 10px",border:`1px solid ${plan.color}15`,textAlign:"center"}}>
+                    <p style={{fontSize:10,color:"#64748b",margin:"0 0 4px"}}>{l}</p>
+                    <p style={{fontSize:13,fontWeight:800,color:plan.color,margin:0}}>{v}</p>
+                  </div>
+                ))}
+              </div>
+              {myActive?(
+                <div style={{background:"rgba(16,185,129,0.1)",border:"1px solid rgba(16,185,129,0.25)",borderRadius:12,padding:"11px 16px",textAlign:"center"}}>
+                  <p style={{color:"#10b981",fontWeight:700,margin:0}}>✅ Active — {dLeft(myActive.endDate)} days remaining</p>
+                </div>
+              ):confirm===plan.id?(
+                <div>
+                  <p style={{color:"#fbbf24",fontSize:13,margin:"0 0 12px",textAlign:"center"}}>⚠️ {fmt(plan.invest)} will be deducted from wallet. Confirm?</p>
+                  <div style={{display:"flex",gap:8}}>
+                    <button onClick={()=>doActivate(plan.id)} style={{flex:1,padding:"12px",borderRadius:12,border:"none",background:`linear-gradient(135deg,${plan.color},${plan.color}bb)`,color:"#fff",fontWeight:800,cursor:"pointer"}}>✅ Confirm</button>
+                    <button onClick={()=>setConfirm(null)} style={{padding:"12px 18px",borderRadius:12,border:"1px solid rgba(255,255,255,0.08)",background:"transparent",color:"#94a3b8",fontWeight:700,cursor:"pointer"}}>Cancel</button>
+                  </div>
+                </div>
+              ):(
+                <button onClick={()=>canAfford?setConfirm(plan.id):setMsg({t:"e",m:`Insufficient balance. Need ${fmt(plan.invest)}.`})}
+                  style={{width:"100%",padding:"13px",borderRadius:14,border:`1px solid ${plan.color}35`,background:canAfford?`linear-gradient(135deg,${plan.color},${plan.color}cc)`:"rgba(255,255,255,0.04)",color:canAfford?"#fff":"#475569",fontWeight:800,fontSize:15,cursor:canAfford?"pointer":"not-allowed",transition:"all .2s"}}>
+                  {canAfford?`Activate ${plan.name} Plan`:`Need ${fmt(plan.invest)} (Deposit first)`}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── MY PLANS ──────────────────────────────────────────────────────────────────
+function MyPlansPage({ myPlans, onCollect }) {
+  const active    = myPlans.filter(p=>p.status==="active");
+  const completed = myPlans.filter(p=>p.status==="completed");
+  return (
+    <div className="fu">
+      {myPlans.length===0&&<Empty>No active plans. Go to Plans to get started.</Empty>}
+      {active.length>0&&<><SH>Active Plans ({active.length})</SH>{active.map(ap=><PlanDetailCard key={ap.id} ap={ap} onCollect={onCollect}/>)}</>}
+      {completed.length>0&&<><SH style={{marginTop:20}}>Completed Plans ({completed.length})</SH>{completed.map(ap=><PlanDetailCard key={ap.id} ap={ap} onCollect={onCollect}/>)}</>}
+    </div>
+  );
+}
+
+function PlanDetailCard({ ap, onCollect }) {
+  const plan=PLANS.find(p=>p.id===ap.planId)||{color:"#10b981"};
+  const canCollect=ap.lastCollect!==today()&&ap.status==="active";
+  const progress=Math.min(100,Math.round((ap.collectedDays/ap.days)*100));
+  const earned=ap.collectedDays*ap.daily;
+  return (
+    <div style={{background:`${plan.color}08`,border:`1px solid ${plan.color}22`,borderRadius:20,padding:"18px",marginBottom:14}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:14}}>
+        <div>
+          <p style={{fontWeight:900,fontSize:17,margin:0,color:plan.color}}>{ap.planName} Plan</p>
+          <p style={{color:"#64748b",fontSize:13,margin:"3px 0 0"}}>{ap.startDate} → {ap.endDate}</p>
+        </div>
+        <div style={{textAlign:"right"}}>
+          <p style={{color:"#10b981",fontWeight:900,fontSize:18,margin:0}}>{fmt(ap.daily)}/day</p>
+          <SBadge status={ap.status==="active"?"approved":"rejected"} label={ap.status}/>
+        </div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:14}}>
+        {[["Invested",fmt(ap.invest)],["Earned",fmt(earned)],["Remaining",fmt(ap.invest+(ap.days*ap.daily)-earned-ap.invest)]].map(([l,v])=>(
+          <div key={l} style={{background:"rgba(255,255,255,0.04)",borderRadius:10,padding:"10px 10px",textAlign:"center"}}>
+            <p style={{fontSize:10,color:"#64748b",margin:"0 0 4px",textTransform:"uppercase"}}>{l}</p>
+            <p style={{fontSize:13,fontWeight:800,color:"#e2e8f0",margin:0}}>{v}</p>
+          </div>
+        ))}
+      </div>
+      <div style={{background:"rgba(255,255,255,0.06)",borderRadius:8,height:8,overflow:"hidden",marginBottom:8}}>
+        <div style={{height:"100%",width:`${progress}%`,background:`linear-gradient(90deg,${plan.color},${plan.color}66)`,borderRadius:8,transition:"width 1s"}}/>
+      </div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+        <span style={{fontSize:12,color:"#475569"}}>{ap.collectedDays}/{ap.days} days collected</span>
+        <span style={{fontSize:12,color:"#475569"}}>{dLeft(ap.endDate)} days left</span>
+      </div>
+      {ap.status==="active"&&(
+        <button onClick={()=>canCollect&&onCollect(ap.id)}
+          style={{width:"100%",padding:"13px",borderRadius:14,border:"none",background:canCollect?`linear-gradient(135deg,${plan.color},${plan.color}cc)`:"rgba(255,255,255,0.06)",color:canCollect?"#fff":"#475569",fontWeight:800,fontSize:15,cursor:canCollect?"pointer":"not-allowed",transition:"all .2s"}}>
+          {canCollect?`💰 Collect ${fmt(ap.daily)} Today`:"✓ Already Collected Today"}
+        </button>
+      )}
+      {ap.status==="completed"&&<div style={{textAlign:"center",padding:"12px",background:"rgba(16,185,129,0.08)",borderRadius:12,color:"#10b981",fontWeight:700}}>🎉 Plan Completed! Total earned: {fmt(ap.collectedDays*ap.daily)}</div>}
+    </div>
+  );
+}
+
+// ── WALLET ────────────────────────────────────────────────────────────────────
+function WalletPage({ user, deposits, withdrawals, onNav }) {
+  const totalIn  = deposits.filter(d=>d.status==="approved").reduce((s,d)=>s+d.amount,0);
+  const totalOut = withdrawals.filter(w=>w.status==="approved").reduce((s,w)=>s+w.amount,0);
+  const allTx = [
+    ...deposits.map(d=>({...d,txType:"deposit"})),
+    ...withdrawals.map(w=>({...w,txType:"withdrawal"})),
+  ].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+
+  return (
+    <div className="fu">
+      <div style={{background:"linear-gradient(135deg,#1e1b4b,#312e81)",borderRadius:22,padding:"24px 20px",marginBottom:18,boxShadow:"0 16px 48px rgba(99,102,241,0.2)"}}>
+        <p style={{fontSize:12,color:"rgba(255,255,255,0.6)",margin:"0 0 4px",textTransform:"uppercase",letterSpacing:1.5}}>Available Balance</p>
+        <p style={{fontSize:40,fontWeight:900,color:"#fff",margin:"0 0 18px"}}>{fmt(user?.balance)}</p>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          <div style={{background:"rgba(255,255,255,0.1)",borderRadius:12,padding:"12px 14px"}}>
+            <p style={{fontSize:11,color:"rgba(255,255,255,0.6)",margin:"0 0 4px"}}>Total Deposited</p>
+            <p style={{fontSize:18,fontWeight:800,color:"#10b981",margin:0}}>{fmt(totalIn)}</p>
+          </div>
+          <div style={{background:"rgba(255,255,255,0.1)",borderRadius:12,padding:"12px 14px"}}>
+            <p style={{fontSize:11,color:"rgba(255,255,255,0.6)",margin:"0 0 4px"}}>Total Withdrawn</p>
+            <p style={{fontSize:18,fontWeight:800,color:"#ef4444",margin:0}}>{fmt(totalOut)}</p>
+          </div>
+        </div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:20}}>
+        <button onClick={()=>onNav("deposit")} style={{padding:"14px",borderRadius:16,border:"1px solid rgba(16,185,129,0.25)",background:"rgba(16,185,129,0.08)",color:"#10b981",fontWeight:800,fontSize:14,cursor:"pointer"}}>+ Deposit</button>
+        <button onClick={()=>onNav("withdraw")} style={{padding:"14px",borderRadius:16,border:"1px solid rgba(139,92,246,0.25)",background:"rgba(139,92,246,0.08)",color:"#8b5cf6",fontWeight:800,fontSize:14,cursor:"pointer"}}>↑ Withdraw</button>
+      </div>
+      <SH>Transaction History</SH>
+      {allTx.length===0&&<Empty>No transactions yet.</Empty>}
+      {allTx.map((tx,i)=>(
+        <div key={i} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",gap:12}}>
+          <div style={{width:42,height:42,borderRadius:12,background:tx.txType==="deposit"?"rgba(16,185,129,0.12)":"rgba(139,92,246,0.12)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0}}>
+            {tx.txType==="deposit"?"💳":"💸"}
+          </div>
+          <div style={{flex:1}}>
+            <p style={{fontWeight:700,margin:0}}>{tx.txType==="deposit"?"Deposit":"Withdrawal"}</p>
+            <p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{fmtD(tx.createdAt)}</p>
+          </div>
+          <div style={{textAlign:"right"}}>
+            <p style={{fontWeight:900,color:tx.txType==="deposit"?"#10b981":"#ef4444",margin:0}}>{tx.txType==="deposit"?"+":"-"}{fmt(tx.amount)}</p>
+            <SBadge status={tx.status}/>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── WITHDRAW ──────────────────────────────────────────────────────────────────
+function WithdrawPage({ user, withdrawals, onSubmit }) {
+  const [f,setF]=useState({amount:"",accountName:"",accountNumber:"",method:"JazzCash"});
+  const [msg,setMsg]=useState(null);
+  const set=(k,v)=>setF(p=>({...p,[k]:v}));
+
+  const submit=()=>{
+    setMsg(null);
+    if(!f.amount||!f.accountName||!f.accountNumber){setMsg({t:"e",m:"Please fill all fields."});return;}
+    if(parseInt(f.amount)<400){setMsg({t:"e",m:"Minimum withdrawal amount is Rs 400."});return;}
+    const r=onSubmit(f);
+    if(!r.ok){setMsg({t:"e",m:r.msg});return;}
+    setMsg({t:"s",m:"✅ Withdrawal request submitted! Admin will process within 24 hours."});
+    setF({amount:"",accountName:"",accountNumber:"",method:"JazzCash"});
+  };
+
+  return (
+    <div className="fu">
+      <div style={{background:"rgba(139,92,246,0.08)",border:"1px solid rgba(139,92,246,0.2)",borderRadius:18,padding:18,marginBottom:16,display:"flex",gap:14,alignItems:"center"}}>
+        <span style={{fontSize:32}}>👛</span>
+        <div>
+          <p style={{color:"#94a3b8",fontSize:13,margin:"0 0 2px"}}>Available Balance</p>
+          <p style={{fontSize:24,fontWeight:900,color:"#8b5cf6",margin:0}}>{fmt(user?.balance)}</p>
+        </div>
+      </div>
+
+      <div style={S.card}>
+        <p style={{fontWeight:800,fontSize:17,margin:"0 0 18px"}}>💸 Withdrawal Request</p>
+
+        <Inp label="Amount (Rs)" type="number" placeholder="Minimum Rs 400" value={f.amount} onChange={v=>set("amount",v)}/>
+        {f.amount&&parseInt(f.amount)<400&&<p style={{color:"#ef4444",fontSize:12,margin:"4px 0 0"}}>⚠️ Minimum withdrawal is Rs 400</p>}
+
+        <div style={{marginTop:16}}>
+          <label style={{display:"block",fontSize:13,color:"#94a3b8",fontWeight:600,marginBottom:8}}>Payment Method</label>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+            {["JazzCash","EasyPaisa"].map(m=>(
+              <button key={m} onClick={()=>set("method",m)} style={{padding:"12px",borderRadius:12,border:`1.5px solid ${f.method===m?"#8b5cf6":"rgba(255,255,255,0.1)"}`,background:f.method===m?"rgba(139,92,246,0.15)":"rgba(255,255,255,0.03)",color:f.method===m?"#8b5cf6":"#64748b",fontWeight:700,fontSize:14,cursor:"pointer",transition:"all .2s"}}>
+                {m==="JazzCash"?"📱 JazzCash":"💚 EasyPaisa"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <Inp label="Account Holder Name" placeholder="Name on your account" value={f.accountName} onChange={v=>set("accountName",v)}/>
+        <Inp label={`${f.method} Number`} placeholder="03XX-XXXXXXX" value={f.accountNumber} onChange={v=>set("accountNumber",v)}/>
+
+        <div style={{background:"rgba(245,158,11,0.06)",border:"1px solid rgba(245,158,11,0.2)",borderRadius:12,padding:"12px 14px",marginTop:16,fontSize:13,color:"#fbbf24",lineHeight:1.7}}>
+          ⚠️ Minimum withdrawal: <b>Rs 400</b> · Processing time: <b>24 hours</b>
+        </div>
+
+        {msg&&<MBox msg={msg}/>}
+        <button onClick={submit} style={{...S.primaryBtn,marginTop:20,background:"linear-gradient(135deg,#8b5cf6,#7c3aed)",boxShadow:"0 6px 24px rgba(139,92,246,0.35)"}}>Submit Withdrawal Request</button>
+      </div>
+
+      {withdrawals.length>0&&(
+        <>
+          <SH style={{marginTop:22}}>Withdrawal History</SH>
+          {[...withdrawals].reverse().map(w=>(
+            <div key={w.id} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",gap:12}}>
+              <div style={{width:42,height:42,borderRadius:12,background:"rgba(139,92,246,0.12)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0}}>💸</div>
+              <div style={{flex:1}}>
+                <p style={{fontWeight:700,margin:0}}>{w.accountName} · {w.method}</p>
+                <p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{w.accountNumber} · {fmtD(w.createdAt)}</p>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <p style={{fontWeight:900,color:"#ef4444",margin:0}}>-{fmt(w.amount)}</p>
+                <SBadge status={w.status}/>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── REFERRAL ──────────────────────────────────────────────────────────────────
+function ReferralPage({ user, referrals }) {
+  const [copied,setCopied]=useState(false);
+  const link=`https://investpro.app/register?ref=${user?.referralCode}`;
+  const copy=()=>{navigator.clipboard?.writeText(link).catch(()=>{});setCopied(true);setTimeout(()=>setCopied(false),2500);};
+  const total=referrals.reduce((s,r)=>s+r.bonus,0);
+  return (
+    <div className="fu">
+      <div style={{background:"linear-gradient(135deg,#4f46e5,#7c3aed)",borderRadius:22,padding:"26px 20px",marginBottom:18,position:"relative",overflow:"hidden",boxShadow:"0 16px 48px rgba(99,102,241,0.25)"}}>
+        <div style={{position:"absolute",top:-40,right:-40,width:150,height:150,borderRadius:"50%",background:"rgba(255,255,255,0.07)"}}/>
+        <p style={{fontSize:12,color:"rgba(255,255,255,0.65)",margin:"0 0 4px",textTransform:"uppercase",letterSpacing:1.5}}>Total Referral Earnings</p>
+        <p style={{fontSize:40,fontWeight:900,color:"#fff",margin:"0 0 18px"}}>{fmt(total)}</p>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          <div style={{background:"rgba(255,255,255,0.12)",borderRadius:12,padding:"10px 14px"}}>
+            <p style={{fontSize:11,color:"rgba(255,255,255,0.65)",margin:"0 0 4px"}}>Total Referrals</p>
+            <p style={{fontSize:20,fontWeight:900,color:"#fff",margin:0}}>{referrals.length}</p>
+          </div>
+          <div style={{background:"rgba(255,255,255,0.12)",borderRadius:12,padding:"10px 14px"}}>
+            <p style={{fontSize:11,color:"rgba(255,255,255,0.65)",margin:"0 0 4px"}}>Bonus Per Referral</p>
+            <p style={{fontSize:20,fontWeight:900,color:"#fff",margin:0}}>Rs 200</p>
+          </div>
+        </div>
+      </div>
+      <div style={S.card}>
+        <p style={{fontWeight:800,fontSize:16,margin:"0 0 14px"}}>🔗 Your Referral Code</p>
+        <div style={{background:"rgba(255,255,255,0.04)",border:"2px dashed rgba(99,102,241,0.4)",borderRadius:14,padding:"16px",textAlign:"center",marginBottom:14}}>
+          <p style={{fontSize:30,fontWeight:900,color:"#6366f1",letterSpacing:5,margin:0}}>{user?.referralCode}</p>
+        </div>
+        <div style={{background:"rgba(255,255,255,0.03)",borderRadius:12,padding:"12px 14px",display:"flex",alignItems:"center",gap:10,marginBottom:14}}>
+          <p style={{fontSize:12,color:"#475569",flex:1,margin:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{link}</p>
+          <button onClick={copy} style={{background:copied?"#10b981":"#6366f1",border:"none",color:"#fff",borderRadius:8,padding:"8px 14px",cursor:"pointer",fontWeight:700,fontSize:13,flexShrink:0,transition:"background .3s"}}>{copied?"✓ Copied!":"Copy Link"}</button>
+        </div>
+        <p style={{fontSize:13,color:"#64748b",margin:0,lineHeight:1.7}}>Share your code with friends. When they register and make their first deposit, you get <b style={{color:"#6366f1"}}>Rs 200 bonus</b> instantly.</p>
+      </div>
+      {referrals.length>0&&(
+        <>
+          <SH style={{marginTop:20}}>Referral History</SH>
+          {referrals.map(r=>(
+            <div key={r.id} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",gap:12}}>
+              <Av name={r.referredName} color="#6366f1" size={40}/>
+              <div style={{flex:1}}><p style={{fontWeight:700,margin:0}}>{r.referredName}</p><p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{r.createdAt}</p></div>
+              <div style={{textAlign:"right"}}><p style={{color:"#10b981",fontWeight:900,margin:0}}>+{fmt(r.bonus)}</p><p style={{color:"#10b981",fontSize:11,margin:0}}>✅ Paid</p></div>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── NOTIFICATIONS ─────────────────────────────────────────────────────────────
+function NotifsPage({ notifs, onMarkRead }) {
+  useEffect(()=>{onMarkRead();},[]);
+  return (
+    <div className="fu">
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+        <SH>{notifs.length} Notifications</SH>
+      </div>
+      {notifs.length===0&&<Empty>No notifications yet.</Empty>}
+      {[...notifs].reverse().map(n=>(
+        <div key={n.id} style={{background:n.read?"rgba(255,255,255,0.02)":"rgba(16,185,129,0.06)",border:`1px solid ${n.read?"rgba(255,255,255,0.05)":"rgba(16,185,129,0.2)"}`,borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",gap:12,alignItems:"flex-start"}}>
+          <div style={{width:42,height:42,borderRadius:12,background:"rgba(255,255,255,0.06)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>{n.icon}</div>
+          <div style={{flex:1}}>
+            <p style={{fontWeight:700,fontSize:14,margin:0,color:n.read?"#e2e8f0":"#fff"}}>{n.title}</p>
+            <p style={{color:"#64748b",fontSize:13,margin:"3px 0 0",lineHeight:1.5}}>{n.body}</p>
+            <p style={{color:"#334155",fontSize:11,margin:"6px 0 0"}}>{fmtD(n.time)} · {fmtT(n.time)}</p>
+          </div>
+          {!n.read&&<div style={{width:8,height:8,borderRadius:"50%",background:"#10b981",flexShrink:0,marginTop:6}}/>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── PROFILE ───────────────────────────────────────────────────────────────────
+function ProfilePage({ user, myPlans, myDeposits, myReferrals, onLogout }) {
+  const totalEarned=myPlans.reduce((s,p)=>s+(p.collectedDays*p.daily),0);
+  return (
+    <div className="fu">
+      <div style={{textAlign:"center",padding:"24px 20px 20px",background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:22,marginBottom:18}}>
+        <div style={{width:72,height:72,borderRadius:"50%",background:"linear-gradient(135deg,#10b981,#059669)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:32,fontWeight:900,color:"#fff",margin:"0 auto 12px"}}>{user?.name?.charAt(0).toUpperCase()}</div>
+        <p style={{fontWeight:900,fontSize:20,margin:0}}>{user?.name}</p>
+        <p style={{color:"#64748b",fontSize:14,margin:"4px 0 0"}}>{user?.email}</p>
+        <p style={{color:"#475569",fontSize:13,margin:"4px 0 0"}}>Member since {user?.createdAt}</p>
+        <div style={{marginTop:14,display:"inline-block",background:"rgba(16,185,129,0.1)",border:"1px solid rgba(16,185,129,0.25)",borderRadius:20,padding:"6px 16px",fontSize:13,color:"#10b981",fontWeight:700}}>
+          Code: {user?.referralCode}
+        </div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:18}}>
+        {[["💰","Balance",fmt(user?.balance),"#10b981"],["📈","Total Earned",fmt(totalEarned),"#3b82f6"],["💳","Deposits",myDeposits.filter(d=>d.status==="approved").length,"#8b5cf6"],["👥","Referrals",myReferrals.length,"#f59e0b"]].map(([ic,lb,v,col])=>(
+          <div key={lb} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:16,padding:"16px",borderTop:`3px solid ${col}`}}>
+            <span style={{fontSize:22}}>{ic}</span>
+            <p style={{color:"#64748b",fontSize:12,margin:"8px 0 4px",textTransform:"uppercase",letterSpacing:0.5}}>{lb}</p>
+            <p style={{color:col,fontWeight:900,fontSize:18,margin:0}}>{v}</p>
+          </div>
+        ))}
+      </div>
+      <button onClick={onLogout} style={{width:"100%",padding:"14px",borderRadius:14,border:"1px solid rgba(239,68,68,0.3)",background:"rgba(239,68,68,0.06)",color:"#ef4444",fontWeight:800,fontSize:16,cursor:"pointer"}}>🚪 Sign Out</button>
+    </div>
+  );
+}
+
+function MorePage({ onNav }) {
+  return (
+    <div className="fu">
+      <SH>More Options</SH>
+      {[["💸","Withdraw","Cash out your balance","withdraw"],["📊","My Plans","View active plans","myplans"],["🔔","Notifications","View all alerts","notifs"],["👤","Profile","Account settings","profile"]].map(([ic,lb,sub,id])=>(
+        <div key={id} onClick={()=>onNav(id)} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:14,padding:"16px",marginBottom:10,display:"flex",alignItems:"center",gap:14,cursor:"pointer"}} className="nav-row">
+          <span style={{fontSize:26,width:40,textAlign:"center"}}>{ic}</span>
+          <div style={{flex:1}}><p style={{fontWeight:700,margin:0}}>{lb}</p><p style={{color:"#64748b",fontSize:13,margin:"2px 0 0"}}>{sub}</p></div>
+          <span style={{color:"#334155",fontSize:18}}>›</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ADMIN APP — Hidden at /admin-portal-x7k2
+// ═══════════════════════════════════════════════════════════════════════════════
+function AdminApp({ admin, db, onLogout, onApproveDeposit, onRejectDeposit, onProcessWithdrawal, onSendMsg }) {
+  const [tab,setTab]=useState("overview");
+  const [drawer,setDrawer]=useState(false);
+  const [chatUser,setChatUser]=useState(null);
+  const pendingDep=db.deposits.filter(d=>d.status==="pending").length;
+  const pendingWd=db.withdrawals.filter(w=>w.status==="pending").length;
+  const unreadNotifs=db.adminNotifs.filter(n=>!n.read).length;
+  const totalBadge=pendingDep+pendingWd;
+
+  const navItems=[
+    {id:"overview", icon:"📊",label:"Overview"},
+    {id:"deposits", icon:"💳",label:"Deposits",badge:pendingDep},
+    {id:"withdrawals",icon:"💸",label:"Withdrawals",badge:pendingWd},
+    {id:"users",    icon:"👥",label:"Users"},
+    {id:"plans",    icon:"📈",label:"Plans"},
+    {id:"chats",    icon:"💬",label:"Chats"},
+  ];
+
+  return (
+    <div style={{minHeight:"100vh",paddingBottom:80}}>
+      {/* Admin top bar */}
+      <div style={{position:"sticky",top:0,zIndex:50,background:"rgba(20,10,0,0.97)",backdropFilter:"blur(16px)",borderBottom:"1px solid rgba(245,158,11,0.15)",padding:"0 16px",height:60,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+        <button onClick={()=>setDrawer(true)} style={{background:"rgba(245,158,11,0.1)",border:"1.5px solid rgba(245,158,11,0.25)",borderRadius:10,padding:"7px 10px",cursor:"pointer",display:"flex",flexDirection:"column",gap:5,alignItems:"center",position:"relative"}}>
+          {[22,15,22].map((w,i)=><span key={i} style={{display:"block",width:w,height:2,background:"#f59e0b",borderRadius:2}}/>)}
+          {totalBadge>0&&<span style={{position:"absolute",top:-5,right:-5,background:"#ef4444",color:"#fff",borderRadius:"50%",width:17,height:17,fontSize:10,fontWeight:900,display:"flex",alignItems:"center",justifyContent:"center"}}>{totalBadge}</span>}
+        </button>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <span style={{background:"rgba(245,158,11,0.15)",border:"1px solid rgba(245,158,11,0.3)",borderRadius:8,padding:"3px 10px",fontSize:11,color:"#f59e0b",fontWeight:700}}>ADMIN</span>
+          <span style={{fontWeight:900,fontSize:17}}>{navItems.find(n=>n.id===tab)?.label}</span>
+        </div>
+        <div style={{width:44}}/>
+      </div>
+
+      <Drawer open={drawer} onClose={()=>setDrawer(false)}>
+        <div style={{padding:"54px 20px 20px",borderBottom:"1px solid rgba(255,255,255,0.06)"}}>
+          <div style={{width:52,height:52,borderRadius:16,background:"linear-gradient(135deg,#f59e0b,#d97706)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:26,marginBottom:10}}>🔐</div>
+          <p style={{fontWeight:800,fontSize:16,margin:0}}>{admin.name}</p>
+          <p style={{color:"#475569",fontSize:13,margin:"2px 0 0"}}>System Administrator</p>
+        </div>
+        <div style={{flex:1,overflowY:"auto",padding:"12px 10px"}}>
+          {navItems.map(n=>(
+            <div key={n.id} onClick={()=>{setTab(n.id);setDrawer(false);setChatUser(null);}} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:12,marginBottom:2,cursor:"pointer",background:tab===n.id?"rgba(245,158,11,0.12)":"transparent",border:`1px solid ${tab===n.id?"rgba(245,158,11,0.25)":"transparent"}`,color:tab===n.id?"#f59e0b":"#94a3b8",fontWeight:tab===n.id?700:500,fontSize:15,transition:"all .2s"}} className="nav-row">
+              <span style={{fontSize:19,width:26,textAlign:"center"}}>{n.icon}</span>
+              <span style={{flex:1}}>{n.label}</span>
+              {n.badge>0&&<span style={{background:"#ef4444",color:"#fff",borderRadius:20,padding:"2px 8px",fontSize:11,fontWeight:900}}>{n.badge}</span>}
+            </div>
+          ))}
+        </div>
+        <div style={{padding:"0 10px"}}>
+          <div onClick={onLogout} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:12,cursor:"pointer",color:"#ef4444",border:"1px solid rgba(239,68,68,0.2)",background:"rgba(239,68,68,0.05)",fontSize:15}} className="nav-row">🚪 <span>Logout</span></div>
+        </div>
+      </Drawer>
+
+      <div style={{padding:"16px 16px",maxWidth:620,margin:"0 auto",paddingBottom:20}}>
+        {tab==="overview"    && <AdminOverview db={db} onNav={setTab}/>}
+        {tab==="deposits"    && <AdminDeposits deposits={db.deposits} onApprove={onApproveDeposit} onReject={onRejectDeposit}/>}
+        {tab==="withdrawals" && <AdminWithdrawals withdrawals={db.withdrawals} users={db.users} onProcess={onProcessWithdrawal}/>}
+        {tab==="users"       && <AdminUsers users={db.users} deposits={db.deposits} activePlans={db.activePlans}/>}
+        {tab==="plans"       && <AdminPlansView activePlans={db.activePlans} users={db.users}/>}
+        {tab==="chats"       && (chatUser
+          ? <div><button onClick={()=>setChatUser(null)} style={{background:"rgba(255,255,255,0.07)",border:"none",color:"#94a3b8",borderRadius:10,padding:"8px 16px",cursor:"pointer",marginBottom:14,fontSize:14}}>← Back</button><ChatWin messages={db.chats[chatUser.id]||[]} onSend={t=>onSendMsg(chatUser.id,t.text,"admin",t.type,t.url)} selfRole="admin" partnerName={chatUser.name} onMarkRead={()=>{}}/></div>
+          : <AdminChats db={db} onOpen={setChatUser}/>
+        )}
+      </div>
+
+      {/* Bottom nav */}
+      <div style={{position:"fixed",bottom:0,left:0,right:0,background:"rgba(20,10,0,0.97)",backdropFilter:"blur(16px)",borderTop:"1px solid rgba(245,158,11,0.1)",display:"flex",zIndex:50,padding:"8px 0 10px"}}>
+        {navItems.map(n=>(
+          <button key={n.id} onClick={()=>{setTab(n.id);setChatUser(null);}} style={{flex:1,border:"none",background:"transparent",display:"flex",flexDirection:"column",alignItems:"center",gap:3,cursor:"pointer",padding:"6px 2px",position:"relative"}}>
+            <span style={{fontSize:19,filter:tab===n.id?"none":"grayscale(0.5) opacity(0.5)"}}>{n.icon}</span>
+            <span style={{fontSize:9,fontWeight:tab===n.id?700:400,color:tab===n.id?"#f59e0b":"#475569"}}>{n.label}</span>
+            {n.badge>0&&<span style={{position:"absolute",top:1,right:"calc(50% - 16px)",background:"#ef4444",color:"#fff",borderRadius:"50%",width:14,height:14,fontSize:8,fontWeight:900,display:"flex",alignItems:"center",justifyContent:"center"}}>{n.badge}</span>}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AdminOverview({ db, onNav }) {
+  const users=db.users.length;
+  const totalBal=db.users.reduce((s,u)=>s+u.balance,0);
+  const pendingDep=db.deposits.filter(d=>d.status==="pending").length;
+  const pendingWd=db.withdrawals.filter(w=>w.status==="pending").length;
+  return (
+    <div className="fu">
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:20}}>
+        {[["👥","Users",users,"#3b82f6","users"],["⏳","Pending Dep",pendingDep,"#f59e0b","deposits"],["💸","Pending WD",pendingWd,"#ef4444","withdrawals"],["💰","Total Balance",fmt(totalBal),"#10b981",null]].map(([ic,lb,v,col,id])=>(
+          <div key={lb} onClick={()=>id&&onNav(id)} style={{background:"rgba(255,255,255,0.03)",border:`1px solid rgba(255,255,255,0.06)`,borderRadius:16,padding:"16px",borderTop:`3px solid ${col}`,cursor:id?"pointer":"default"}}>
+            <span style={{fontSize:24}}>{ic}</span>
+            <p style={{color:"#64748b",fontSize:11,margin:"8px 0 3px",textTransform:"uppercase",letterSpacing:0.5}}>{lb}</p>
+            <p style={{color:col,fontWeight:900,fontSize:20,margin:0}}>{v}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* Admin Notifications */}
+      {db.adminNotifs.filter(n=>!n.read).length>0&&(
+        <>
+          <SH>🔔 New Alerts</SH>
+          {db.adminNotifs.filter(n=>!n.read).map(n=>(
+            <div key={n.id} style={{background:"rgba(245,158,11,0.08)",border:"1px solid rgba(245,158,11,0.25)",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",gap:12,alignItems:"center"}}>
+              <span style={{fontSize:24}}>💳</span>
+              <div style={{flex:1}}>
+                <p style={{fontWeight:700,margin:0}}>New Deposit from {n.userName}</p>
+                <p style={{color:"#64748b",fontSize:13,margin:"2px 0 0"}}>{fmt(n.amount)} · {fmtT(n.time)}</p>
+              </div>
+              <button onClick={()=>onNav("deposits")} style={{background:"#f59e0b",border:"none",borderRadius:10,padding:"8px 14px",color:"#fff",fontWeight:700,fontSize:13,cursor:"pointer",flexShrink:0}}>Review</button>
+            </div>
+          ))}
+        </>
+      )}
+
+      <SH style={{marginTop:16}}>Recent Deposits</SH>
+      {[...db.deposits].reverse().slice(0,4).map(d=>(
+        <div key={d.id} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",gap:12}}>
+          <div style={{width:40,height:40,borderRadius:10,background:`${d.status==="approved"?"#10b981":d.status==="pending"?"#f59e0b":"#ef4444"}15`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0}}>
+            {d.status==="approved"?"✅":d.status==="pending"?"⏳":"❌"}
+          </div>
+          <div style={{flex:1}}><p style={{fontWeight:700,margin:0,fontSize:14}}>{d.name}</p><p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{fmtD(d.createdAt)}</p></div>
+          <div style={{textAlign:"right"}}><p style={{fontWeight:900,color:"#10b981",margin:0}}>{fmt(d.amount)}</p><SBadge status={d.status}/></div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AdminDeposits({ deposits, onApprove, onReject }) {
+  const [filter,setFilter]=useState("pending");
+  const filtered=filter==="all"?deposits:deposits.filter(d=>d.status===filter);
+  return (
+    <div className="fu">
+      <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
+        {["all","pending","approved","rejected"].map(s=>(
+          <button key={s} onClick={()=>setFilter(s)} style={{padding:"8px 14px",borderRadius:20,border:"none",cursor:"pointer",fontWeight:600,fontSize:13,background:filter===s?(s==="pending"?"#f59e0b":s==="approved"?"#10b981":s==="rejected"?"#ef4444":"#6366f1"):"rgba(255,255,255,0.06)",color:filter===s?"#fff":"#94a3b8",transition:"all .2s"}}>
+            {s.charAt(0).toUpperCase()+s.slice(1)} ({s==="all"?deposits.length:deposits.filter(d=>d.status===s).length})
+          </button>
+        ))}
+      </div>
+      {filtered.length===0&&<Empty>No deposits found.</Empty>}
+      {[...filtered].reverse().map(d=>(
+        <div key={d.id} style={{background:"rgba(255,255,255,0.03)",border:`1px solid ${d.status==="pending"?"rgba(245,158,11,0.25)":"rgba(255,255,255,0.06)"}`,borderRadius:18,padding:"18px",marginBottom:12,borderLeft:`3px solid ${d.status==="pending"?"#f59e0b":d.status==="approved"?"#10b981":"#ef4444"}`}}>
+          <div style={{display:"flex",justifyContent:"space-between",marginBottom:12}}>
+            <div>
+              <p style={{fontWeight:800,fontSize:15,margin:0}}>{d.name}</p>
+              <p style={{color:"#64748b",fontSize:13,margin:"2px 0 0"}}>TID: <b style={{color:"#94a3b8"}}>{d.tid}</b></p>
+              <p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{fmtD(d.createdAt)}</p>
+            </div>
+            <div style={{textAlign:"right"}}>
+              <p style={{fontSize:22,fontWeight:900,color:"#10b981",margin:0}}>{fmt(d.amount)}</p>
+              <SBadge status={d.status}/>
+            </div>
+          </div>
+          {d.screenshot&&(
+            <div style={{background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:10,padding:"10px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10}}>
+              <span style={{fontSize:20}}>📷</span>
+              <p style={{fontSize:13,color:"#94a3b8",margin:0,flex:1}}>{d.screenshot}</p>
+              <span style={{fontSize:11,color:"#10b981",fontWeight:600}}>Screenshot Attached ✓</span>
+            </div>
+          )}
+          {d.status==="pending"&&(
+            <div style={{display:"flex",gap:10}}>
+              <button onClick={()=>onApprove(d.id)} style={{flex:1,padding:"12px",borderRadius:12,border:"none",background:"linear-gradient(135deg,#10b981,#059669)",color:"#fff",fontWeight:800,fontSize:14,cursor:"pointer"}}>✅ Approve & Add Balance</button>
+              <button onClick={()=>onReject(d.id)}  style={{flex:1,padding:"12px",borderRadius:12,border:"1px solid rgba(239,68,68,0.3)",background:"rgba(239,68,68,0.08)",color:"#ef4444",fontWeight:800,fontSize:14,cursor:"pointer"}}>❌ Reject</button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AdminWithdrawals({ withdrawals, users, onProcess }) {
+  const [filter,setFilter]=useState("pending");
+  const filtered=filter==="all"?withdrawals:withdrawals.filter(w=>w.status===filter);
+  return (
+    <div className="fu">
+      <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
+        {["all","pending","approved","rejected"].map(s=>(
+          <button key={s} onClick={()=>setFilter(s)} style={{padding:"8px 14px",borderRadius:20,border:"none",cursor:"pointer",fontWeight:600,fontSize:13,background:filter===s?(s==="pending"?"#f59e0b":s==="approved"?"#10b981":s==="rejected"?"#ef4444":"#6366f1"):"rgba(255,255,255,0.06)",color:filter===s?"#fff":"#94a3b8"}}>
+            {s.charAt(0).toUpperCase()+s.slice(1)} ({s==="all"?withdrawals.length:withdrawals.filter(w=>w.status===s).length})
+          </button>
+        ))}
+      </div>
+      {filtered.length===0&&<Empty>No withdrawal requests.</Empty>}
+      {[...filtered].reverse().map(w=>(
+        <div key={w.id} style={{background:"rgba(255,255,255,0.03)",border:`1px solid ${w.status==="pending"?"rgba(139,92,246,0.3)":"rgba(255,255,255,0.06)"}`,borderRadius:18,padding:"18px",marginBottom:12,borderLeft:`3px solid ${w.status==="pending"?"#8b5cf6":w.status==="approved"?"#10b981":"#ef4444"}`}}>
+          <div style={{display:"flex",justifyContent:"space-between",marginBottom:12}}>
+            <div>
+              <p style={{fontWeight:800,fontSize:15,margin:0}}>{w.accountName}</p>
+              <p style={{color:"#64748b",fontSize:13,margin:"2px 0 0"}}>{w.method} · {w.accountNumber}</p>
+              <p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{fmtD(w.createdAt)}</p>
+            </div>
+            <div style={{textAlign:"right"}}>
+              <p style={{fontSize:22,fontWeight:900,color:"#ef4444",margin:0}}>-{fmt(w.amount)}</p>
+              <SBadge status={w.status}/>
+            </div>
+          </div>
+          {w.status==="pending"&&(
+            <div style={{display:"flex",gap:10}}>
+              <button onClick={()=>onProcess(w.id,"approve")} style={{flex:1,padding:"12px",borderRadius:12,border:"none",background:"linear-gradient(135deg,#10b981,#059669)",color:"#fff",fontWeight:800,fontSize:14,cursor:"pointer"}}>✅ Mark as Sent</button>
+              <button onClick={()=>onProcess(w.id,"reject")}  style={{flex:1,padding:"12px",borderRadius:12,border:"1px solid rgba(239,68,68,0.3)",background:"rgba(239,68,68,0.08)",color:"#ef4444",fontWeight:800,fontSize:14,cursor:"pointer"}}>❌ Reject</button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AdminUsers({ users, deposits, activePlans }) {
+  return (
+    <div className="fu">
+      <SH>{users.length} Registered Users</SH>
+      {users.map(u=>{
+        const uDeps=deposits.filter(d=>d.userId===u.id&&d.status==="approved");
+        const uPlans=activePlans.filter(p=>p.userId===u.id&&p.status==="active");
+        return (
+          <div key={u.id} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:16,padding:"16px",marginBottom:10,display:"flex",alignItems:"center",gap:12}}>
+            <Av name={u.name} color="#3b82f6" size={46}/>
+            <div style={{flex:1,minWidth:0}}>
+              <p style={{fontWeight:700,fontSize:15,margin:0}}>{u.name}</p>
+              <p style={{color:"#64748b",fontSize:12,margin:"2px 0 0",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{u.email}</p>
+              <p style={{color:"#475569",fontSize:12,margin:"2px 0 0"}}>Ref: {u.referralCode} · {uDeps.length} deposits · {uPlans.length} plans</p>
+            </div>
+            <div style={{textAlign:"right",flexShrink:0}}>
+              <p style={{color:"#10b981",fontWeight:900,fontSize:16,margin:0}}>{fmt(u.balance)}</p>
+              <p style={{color:"#475569",fontSize:11,margin:"2px 0 0"}}>{u.createdAt}</p>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AdminPlansView({ activePlans, users }) {
+  const active=activePlans.filter(p=>p.status==="active");
+  return (
+    <div className="fu">
+      <SH>{active.length} Active Plans</SH>
+      {active.length===0&&<Empty>No active plans.</Empty>}
+      {active.map(ap=>{
+        const user=users.find(u=>u.id===ap.userId);
+        const plan=PLANS.find(p=>p.id===ap.planId)||{color:"#10b981"};
+        return (
+          <div key={ap.id} style={{background:`${plan.color}08`,border:`1px solid ${plan.color}22`,borderRadius:16,padding:"16px",marginBottom:10}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:10}}>
+              <div>
+                <p style={{fontWeight:800,fontSize:15,margin:0,color:plan.color}}>{ap.planName} Plan</p>
+                <p style={{color:"#64748b",fontSize:13,margin:"2px 0 0"}}>{user?.name||"Unknown"}</p>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <p style={{color:"#10b981",fontWeight:900,margin:0}}>{fmt(ap.daily)}/day</p>
+                <p style={{color:"#64748b",fontSize:12,margin:"2px 0 0"}}>{ap.collectedDays}/{ap.days} collected</p>
+              </div>
+            </div>
+            <div style={{background:"rgba(255,255,255,0.06)",borderRadius:6,height:6,overflow:"hidden"}}>
+              <div style={{height:"100%",width:`${Math.min(100,Math.round((ap.collectedDays/ap.days)*100))}%`,background:plan.color,borderRadius:6}}/>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AdminChats({ db, onOpen }) {
+  return (
+    <div className="fu">
+      <SH>User Conversations</SH>
+      {db.users.map(u=>{
+        const msgs=db.chats[u.id]||[];
+        const last=msgs[msgs.length-1];
+        const unread=msgs.filter(m=>m.from==="user"&&m.status!=="read").length;
+        return (
+          <div key={u.id} onClick={()=>onOpen(u)} style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:14,padding:"14px 16px",marginBottom:10,cursor:"pointer",display:"flex",alignItems:"center",gap:12}} className="nav-row">
+            <Av name={u.name} color="#6366f1" size={46} circle/>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{display:"flex",justifyContent:"space-between"}}><p style={{fontWeight:700,fontSize:15,margin:0}}>{u.name}</p>{last&&<p style={{fontSize:11,color:"#475569",margin:0}}>{fmtT(last.time)}</p>}</div>
+              <p style={{color:"#64748b",fontSize:13,margin:"3px 0 0",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{last?.text||"No messages yet"}</p>
+            </div>
+            {unread>0&&<div style={{background:"#10b981",color:"#fff",borderRadius:"50%",width:22,height:22,display:"flex",alignItems:"center",justifyContent:"center",fontSize:11,fontWeight:900,flexShrink:0}}>{unread}</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CHAT WINDOW — WhatsApp style
+// ═══════════════════════════════════════════════════════════════════════════════
+function ChatWin({ messages, onSend, selfRole, partnerName, onMarkRead }) {
+  const [text,setText]=useState("");
+  const [recording,setRecording]=useState(false);
+  const [recSec,setRecSec]=useState(0);
+  const [showAttach,setShowAttach]=useState(false);
+  const bottomRef=useRef(null);
+  const fileRef=useRef(null);
+  const timerRef=useRef(null);
+
+  useEffect(()=>{bottomRef.current?.scrollIntoView({behavior:"smooth"});},[messages]);
+  useEffect(()=>{onMarkRead?.();},[]);
+
+  const send=(override)=>{
+    const p=override||{text:text.trim(),type:"text",url:null};
+    if(!p.text)return;
+    onSend(p);setText("");setShowAttach(false);
+  };
+
+  const startRec=()=>{setRecording(true);setRecSec(0);timerRef.current=setInterval(()=>setRecSec(s=>s+1),1000);};
+  const stopRec=()=>{clearInterval(timerRef.current);setRecording(false);send({text:`🎙️ Voice message (${recSec}s)`,type:"voice",url:null});setRecSec(0);};
+
+  const handleFile=(e)=>{
+    const file=e.target.files[0];if(!file)return;
+    const isImg=file.type.startsWith("image/");
+    const url=URL.createObjectURL(file);
+    send({text:isImg?`📷 ${file.name}`:`📎 ${file.name}`,type:isImg?"image":"file",url});
+    e.target.value="";
+  };
+
+  const grouped=[];let lastD="";
+  messages.forEach(m=>{const d=fmtD(m.time);if(d!==lastD){grouped.push({t:"date",label:d});lastD=d;}grouped.push({t:"msg",msg:m});});
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",height:"calc(100vh - 140px)",background:"rgba(255,255,255,0.015)",borderRadius:20,border:"1px solid rgba(255,255,255,0.07)",overflow:"hidden"}}>
+      <div style={{padding:"13px 16px",background:"rgba(255,255,255,0.04)",borderBottom:"1px solid rgba(255,255,255,0.06)",display:"flex",alignItems:"center",gap:12,flexShrink:0}}>
+        <div style={{width:40,height:40,borderRadius:"50%",background:selfRole==="user"?"linear-gradient(135deg,#6366f1,#4f46e5)":"linear-gradient(135deg,#f59e0b,#d97706)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0}}>{selfRole==="user"?"🎧":"👨‍💼"}</div>
+        <div style={{flex:1}}><p style={{fontWeight:700,fontSize:15,margin:0}}>{partnerName}</p><p style={{fontSize:12,color:"#10b981",margin:0}}>● Online</p></div>
+      </div>
+      <div style={{flex:1,overflowY:"auto",padding:"12px",display:"flex",flexDirection:"column",gap:3}}>
+        {messages.length===0&&<div style={{textAlign:"center",color:"#334155",marginTop:50,fontSize:14}}>💬 Send a message to start the conversation</div>}
+        {grouped.map((item,i)=>{
+          if(item.t==="date")return(<div key={i} style={{textAlign:"center",margin:"8px 0"}}><span style={{background:"rgba(255,255,255,0.06)",borderRadius:20,padding:"3px 12px",fontSize:11,color:"#475569"}}>{item.label}</span></div>);
+          const m=item.msg;
+          const isSelf=(selfRole==="user"&&m.from==="user")||(selfRole==="admin"&&m.from==="admin");
+          const ticks=m.status==="read"?"✓✓":m.status==="delivered"?"✓✓":"✓";
+          const tickCol=m.status==="read"?"#38bdf8":"#94a3b8";
+          return (
+            <div key={m.id} style={{display:"flex",justifyContent:isSelf?"flex-end":"flex-start",marginBottom:2}} className="fu">
+              {!isSelf&&<div style={{width:26,height:26,borderRadius:"50%",background:"linear-gradient(135deg,#6366f1,#4f46e5)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,flexShrink:0,marginRight:6,alignSelf:"flex-end",marginBottom:2}}>👨‍💼</div>}
+              <div style={{maxWidth:"74%"}}>
+                <div style={{background:isSelf?"linear-gradient(135deg,#6366f1,#4f46e5)":"rgba(255,255,255,0.09)",borderRadius:isSelf?"18px 18px 4px 18px":"4px 18px 18px 18px",padding:m.type==="image"?"4px":"10px 13px",overflow:"hidden",boxShadow:isSelf?"0 3px 10px rgba(99,102,241,0.25)":"none"}}>
+                  {m.type==="image"&&m.url?(<div><img src={m.url} alt="img" style={{maxWidth:200,maxHeight:160,borderRadius:12,display:"block"}}/><div style={{padding:"5px 8px 3px",display:"flex",justifyContent:"flex-end",gap:4}}><span style={{fontSize:10,color:"rgba(255,255,255,0.5)"}}>{fmtT(m.time)}</span>{isSelf&&<span style={{fontSize:11,color:tickCol,letterSpacing:-1}}>{ticks}</span>}</div></div>)
+                  :m.type==="voice"?(<div style={{display:"flex",alignItems:"center",gap:10,minWidth:150}}><div style={{width:34,height:34,borderRadius:"50%",background:"rgba(255,255,255,0.15)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,cursor:"pointer"}}>▶️</div><div style={{flex:1}}><div style={{height:3,background:"rgba(255,255,255,0.2)",borderRadius:3,marginBottom:5}}><div style={{width:"55%",height:"100%",background:"#fff",borderRadius:3}}/></div><span style={{fontSize:11,color:"rgba(255,255,255,0.6)"}}>{m.text.match(/\d+s/)?.[0]||"0s"}</span></div></div>)
+                  :m.type==="file"?(<div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:24}}>📎</span><div><p style={{fontSize:13,color:"#fff",margin:0,fontWeight:600}}>{m.text.replace("📎 ","")}</p><p style={{fontSize:11,color:"rgba(255,255,255,0.5)",margin:0}}>Tap to download</p></div></div>)
+                  :(<p style={{fontSize:14,lineHeight:1.6,color:"#fff",margin:0,wordBreak:"break-word"}}>{m.text}</p>)}
+                  {m.type!=="image"&&<div style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:3,marginTop:4}}><span style={{fontSize:10,color:isSelf?"rgba(255,255,255,0.5)":"#475569"}}>{fmtT(m.time)}</span>{isSelf&&<span style={{fontSize:11,color:tickCol,letterSpacing:-1}}>{ticks}</span>}</div>}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        <div ref={bottomRef}/>
+      </div>
+      {showAttach&&(
+        <div style={{padding:"10px 14px",background:"rgba(255,255,255,0.04)",borderTop:"1px solid rgba(255,255,255,0.06)",display:"flex",gap:14,flexShrink:0}}>
+          {[["📷","Image","image/*"],["📎","File","*"]].map(([ic,lb,acc])=>(
+            <button key={lb} onClick={()=>{fileRef.current.accept=acc;fileRef.current.click();}} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:4,background:"rgba(255,255,255,0.06)",border:"none",borderRadius:14,padding:"12px 20px",cursor:"pointer",color:"#94a3b8"}}>
+              <span style={{fontSize:22}}>{ic}</span><span style={{fontSize:11}}>{lb}</span>
+            </button>
+          ))}
+          <input ref={fileRef} type="file" style={{display:"none"}} onChange={handleFile}/>
+        </div>
+      )}
+      <div style={{padding:"10px 12px",display:"flex",gap:8,borderTop:"1px solid rgba(255,255,255,0.06)",flexShrink:0,background:"rgba(255,255,255,0.02)",alignItems:"flex-end"}}>
+        <button onClick={()=>setShowAttach(s=>!s)} style={{width:40,height:40,borderRadius:12,border:"none",background:showAttach?"rgba(99,102,241,0.25)":"rgba(255,255,255,0.06)",color:"#94a3b8",fontSize:18,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>📎</button>
+        {recording?(<div style={{flex:1,display:"flex",alignItems:"center",gap:10,background:"rgba(239,68,68,0.1)",borderRadius:20,padding:"10px 16px",border:"1px solid rgba(239,68,68,0.3)"}}><div style={{width:8,height:8,borderRadius:"50%",background:"#ef4444",animation:"pulse 1s infinite"}}/><span style={{color:"#ef4444",fontWeight:700,fontSize:14}}>Recording... {recSec}s</span></div>)
+        :(<textarea value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}}} placeholder="Type a message..." rows={1} style={{flex:1,padding:"10px 16px",borderRadius:20,border:"1.5px solid rgba(255,255,255,0.08)",background:"rgba(255,255,255,0.05)",color:"#e2e8f0",fontSize:14,outline:"none",resize:"none",fontFamily:"inherit",maxHeight:100,overflowY:"auto"}}/>)}
+        {text.trim()?(<button onClick={()=>send()} style={{width:42,height:42,borderRadius:"50%",border:"none",background:"linear-gradient(135deg,#6366f1,#4f46e5)",color:"#fff",fontSize:18,cursor:"pointer",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",boxShadow:"0 3px 12px rgba(99,102,241,0.4)"}}>➤</button>)
+        :(<button onMouseDown={startRec} onMouseUp={stopRec} onTouchStart={startRec} onTouchEnd={stopRec} style={{width:42,height:42,borderRadius:"50%",border:"none",background:recording?"linear-gradient(135deg,#ef4444,#dc2626)":"linear-gradient(135deg,#6366f1,#4f46e5)",color:"#fff",fontSize:20,cursor:"pointer",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center"}}>🎙️</button>)}
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SMALL SHARED COMPONENTS
+// ═══════════════════════════════════════════════════════════════════════════════
+function Drawer({ open, onClose, children }) {
+  return (
+    <>
+      <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.65)",zIndex:100,opacity:open?1:0,pointerEvents:open?"auto":"none",transition:"opacity .3s",backdropFilter:open?"blur(4px)":"none"}}/>
+      <div style={{position:"fixed",top:0,left:0,height:"100%",width:280,background:"linear-gradient(180deg,#0d1e3d 0%,#060d1f 100%)",borderRight:"1px solid rgba(255,255,255,0.07)",zIndex:101,transform:open?"translateX(0)":"translateX(-100%)",transition:"transform .32s cubic-bezier(.4,0,.2,1)",display:"flex",flexDirection:"column",paddingBottom:20,boxShadow:open?"12px 0 48px rgba(0,0,0,0.7)":"none"}}>
+        <button onClick={onClose} style={{position:"absolute",top:16,right:16,background:"rgba(255,255,255,0.06)",border:"none",color:"#64748b",borderRadius:8,width:32,height:32,cursor:"pointer",fontSize:15,display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
+        {children}
+      </div>
+    </>
+  );
+}
+
+function Inp({ label, type="text", placeholder, value, onChange, onEnter, accent="#10b981", hint }) {
+  return (
+    <div style={{marginTop:14}}>
+      <label style={{display:"block",fontSize:13,color:"#94a3b8",fontWeight:600,marginBottom:6}}>{label}</label>
+      <input type={type} placeholder={placeholder} value={value} onChange={e=>onChange(e.target.value)} onKeyDown={e=>e.key==="Enter"&&onEnter?.()}
+        style={{width:"100%",padding:"13px 16px",borderRadius:12,border:"1.5px solid rgba(255,255,255,0.09)",background:"rgba(255,255,255,0.04)",color:"#e2e8f0",fontSize:15,outline:"none",transition:"border .2s",boxSizing:"border-box"}}
+        onFocus={e=>e.target.style.borderColor=accent+"70"} onBlur={e=>e.target.style.borderColor="rgba(255,255,255,0.09)"}/>
+      {hint&&<p style={{fontSize:12,color:"#f59e0b",margin:"4px 0 0"}}>{hint}</p>}
+    </div>
+  );
+}
+
+function Av({ name, color="#10b981", size=40, circle }) {
+  return <div style={{width:size,height:size,borderRadius:circle?"50%":size*0.3,background:`linear-gradient(135deg,${color},${color}88)`,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,fontSize:size*0.42,color:"#fff",flexShrink:0}}>{name?.charAt(0).toUpperCase()}</div>;
+}
+
+function SBadge({ status, label }) {
+  const m={approved:["#10b981","#064e3b"],pending:["#f59e0b","#451a03"],rejected:["#ef4444","#450a0a"],active:["#10b981","#064e3b"],completed:["#6366f1","#1e1b4b"]};
+  const [fg,bg]=m[status]||["#94a3b8","#1e293b"];
+  return <span style={{display:"inline-block",marginTop:3,padding:"3px 10px",borderRadius:20,fontSize:11,fontWeight:700,color:fg,background:bg}}>{label||status}</span>;
+}
+
+function SH({ children, style:sx }) {
+  return <p style={{fontWeight:800,fontSize:12,color:"#64748b",margin:"0 0 12px",textTransform:"uppercase",letterSpacing:0.5,...sx}}>{children}</p>;
+}
+
+function Empty({ children }) {
+  return <div style={{textAlign:"center",padding:"40px 20px",color:"#334155",background:"rgba(255,255,255,0.02)",borderRadius:16,fontSize:15}}>{children}</div>;
+}
+
+function MBox({ msg }) {
+  return <div className="fu" style={{marginTop:12,padding:"12px 16px",borderRadius:12,fontSize:14,background:msg.t==="s"?"rgba(6,78,59,0.6)":"rgba(127,29,29,0.5)",border:`1px solid ${msg.t==="s"?"rgba(16,185,129,0.3)":"rgba(239,68,68,0.3)"}`,color:msg.t==="s"?"#6ee7b7":"#fca5a5"}}>{msg.m}</div>;
+}
+
+const S = {
+  primaryBtn:{width:"100%",padding:"14px",borderRadius:14,border:"none",background:"linear-gradient(135deg,#10b981,#059669)",color:"#fff",fontWeight:800,fontSize:16,cursor:"pointer",boxShadow:"0 6px 24px rgba(16,185,129,0.35)",letterSpacing:0.3},
+  card:{background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:18,padding:"20px 18px"},
+};
+
+const CSS=`
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{background:#060d1f;}
+  .fu{animation:fadeUp .35s ease both;}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(14px);}to{opacity:1;transform:none;}}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:0.3}}
+  .nav-row:hover{background:rgba(255,255,255,0.05)!important;}
+  .qbtn:hover{filter:brightness(1.1);transform:translateY(-1px);}
+  ::-webkit-scrollbar{width:4px;}
+  ::-webkit-scrollbar-thumb{background:#1e293b;border-radius:4px;}
+  input::placeholder,textarea::placeholder{color:#334155;}
+  textarea{font-family:inherit;}
+`;
